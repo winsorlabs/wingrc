@@ -1045,7 +1045,7 @@ gate's own grep passed split deploys until 2026-11-06.
 | `storage_unreachable` | `storage` is `failed: ...` | the operator ("Provisioning") |
 | `storage_account` | `storage_account.access` is `unscoped` or `incomplete` | the operator ("Moving a deployment off MinIO's root") |
 | `database_role` | `database_role.row_level_security` is not `enforced` | the operator ("Database roles") |
-| `breached_password_list` | the bundled list is `missing`, `empty` or `stale` (below) | a WinGRC release, so it is not a banner line |
+| `breached_password_list` | the bundled list is `missing`, `empty`, `stale` or `incomplete` (below) | a WinGRC release, so it is not a banner line |
 
 **A check this deployment cannot answer is never a warning.**
 `storage_account`'s `unknown: ...` is an example: a store that is not
@@ -1088,9 +1088,14 @@ before the list is asked, and 99.5% of the top million passwords are
 shorter than 15.
 
 **It holds keys, not passwords:** the first 16 hex digits of SHA-256
-over the lowercased password. That keeps leaked strings out of the
-repository and the image. It does not make them secret, since anyone
-with the source list can compute the same keys.
+over the lowercased password. That keeps plaintext leaked credentials
+out of the repository, the image and secret scanners. **It is not a
+secrecy control.** The source list is public, so anyone can hash it and
+reverse every key. Nothing in the file is confidential.
+
+The truncation to 16 digits can only refuse a password that is not
+listed (a collision, about 7e-15 per password). It can never accept one
+that is.
 
 **Reproducing it.** The file's header names the source at a fixed
 SecLists commit and the source's SHA-256. From a checkout, with the
@@ -1105,11 +1110,18 @@ only if the bytes match the committed file. With no network, pass
 `--source PATH` to a copy of the source.
 
 **`/health`'s `breached_password_list`** is `ok`, or says why the list
-checks nothing:
+is not checking fully:
 - `missing: ...`, the file is absent;
 - `empty: ...`, it holds no keys;
 - `stale: ...`, it was made by a different key version from the one this
-  build reads, so its keys would match nothing.
+  build reads, so its keys would match nothing;
+- `incomplete: ...`, the keys read do not match the count in the file's
+  header, or a line is not a key: the file is truncated or damaged. Its
+  keys are still asked, but it refuses fewer than it should. Run the
+  `--check` above to compare it with the source.
+
+The file is read in full once, at startup, and `/health` reports that
+reading.
 
 Each is a `WARNING:` line on every deploy. None is fixed on the host:
 the list ships with a WinGRC release. Turning `pwned_passwords_check`

@@ -15394,6 +15394,22 @@ decides most of it:
   strings themselves. Neither SecLists' licence nor the unverified
   CC BY on HIBP's data is relied on: the file is keys plus a documented,
   reproducible provenance.
+- **What the hashing achieves, and what it does not (Jarrod,
+  2026-11-28).** It is not a secrecy control and must never be treated
+  as one. A 64-bit truncated SHA-256 of a lowercased password from a
+  published list is reversible by anyone holding that list, which is
+  anyone: hash every entry and compare. Its purpose is narrower: to keep
+  plaintext leaked credentials out of a public repository and out of
+  secret scanners and clone policies. Nothing confidential is in the
+  file, and nothing about it should be described as protecting the
+  passwords it lists.
+- **The truncation fails in the safe direction.** Cutting the digest to
+  16 hex digits can only add false positives, never false negatives. A
+  listed password always produces its own key, so it is always refused.
+  A collision means an unlisted password shares a key with a listed one
+  and is refused too: a person picks another password. No collision can
+  make a banned password pass. At 64 bits over about 1.2e5 keys the
+  chance for any one password is about 7e-15.
 - **Option 2, not built: the full HIBP corpus supplied by the operator
   and mounted.** About 40 GB in binary form is too much to ask of a
   self-hosting MSP, and it adds little once the 15-character floor
@@ -15418,9 +15434,8 @@ decides most of it:
   file's header carries the URL, the SHA-256 and the filter. Reproduced
   from the pinned URL on 2026-11-27.
 - **`/health` reports `missing`, `empty` or `stale`** (another key
-  version), each with no list read. The check reads only the header and
-  the first key, about 0.3 ms, because `/health` asks on every
-  healthcheck.
+  version), each with no list read. *(Superseded 2026-11-28, below:
+  `/health` now reads the whole file once and keeps the result.)*
 - **Tests prove it with a known positive, never a count.**
   - `manchesterunited` is in the source in lowercase. Typed as
     `mAnChEsTeRuNiTeD`, it is refused through `/auth/change-password`
@@ -15431,6 +15446,29 @@ decides most of it:
 - **Mutations, run locally:** dropping `.lower()` from `breached_key`,
   and restoring the old plaintext lookup, each turned the positive
   tests red. The bench mutation inside the container is in the PR.
+
+**Follow-up 2026-11-28 (Jarrod): the loader checks it read the whole
+file.** The header recorded the key count `build` wrote, but nothing
+compared it with what was loaded. The SHA-256 in the header is the
+source's, not this file's. So a truncated or half-written file loaded as
+a smaller list, and `/health` read `ok` while the check refused less.
+- **`breached_passwords.damage`** compares the header's `keys` with the
+  keys read, and requires every key to be 16 lowercase hex digits. A cut
+  inside the last line leaves the count equal, and the half key is what
+  shows it.
+- **A mismatch is `incomplete: ...`** in `/health`, on startup's log and
+  as a deploy `WARNING:` line. Its keys are still asked: every key read
+  is a key `build` wrote, and a wrong refusal is the safe direction, so
+  the list stays weaker without going silent.
+- **The file is read once per path and kept.** The 2026-11-27 `/health`
+  read only the header, so it could not see truncation. Now startup's
+  call reads it all, and `/health` reads the kept result. The cost is
+  paid once.
+- **Tests:** a file cut in half, cut inside its last line, and with a
+  key appended are each `incomplete`; a truncated list still refuses a
+  key it holds; `/health` reports a truncated list through the endpoint.
+  Removing the count comparison turned four red, and removing the format
+  check turned the cut-inside-a-line test red.
 
 ### An invited SSO account can never sign in for the first time -- queued 2026-11-20, found while testing the deactivated-account slice; not reached on live, where SSO is not configured
 

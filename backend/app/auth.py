@@ -151,7 +151,7 @@ COMMON_PASSWORDS_PATH = breached_passwords.PATH
 
 
 def common_password_list_problem() -> str | None:
-    """Why the bundled breached-password list checks nothing, or None.
+    """Why the bundled breached-password list is not checking fully, or None.
 
     Until 2026-11-27 the list did not exist, and until 2026-11-20 its
     absence read as an empty set with nothing logged, so the local check
@@ -160,44 +160,62 @@ def common_password_list_problem() -> str | None:
     breached-password check (docs/roadmap.md, "The bundled breached-password
     list does not exist"). Logged at startup and reported by /health.
 
-    A file that is present but holds no keys, or keys made by another
-    version of `breached_key`, checks nothing either, and says so.
+    `missing`, `empty` and `stale` check nothing. `incomplete` is a file
+    whose keys do not match the count its header says `build` wrote
+    (`breached_passwords.damage`): truncated, half-written or damaged. Its
+    keys are still asked, since a key read is a key `build` wrote and a
+    wrong refusal is the safe direction, but the list is weaker than it
+    claims, and says so.
+
+    The whole file is read once per path and kept, so /health costs a
+    dict lookup after the first call (at startup, main.py's).
     """
     if not get_settings().pwned_passwords_check:
         return None
+    return _common_passwords()[1]
+
+
+def _load_common_passwords(path: str) -> tuple[frozenset[str], str | None]:
+    """The keys to ask and the problem, if any; a problem is logged."""
     hibp_only = (
         "so only the HIBP lookup checks for breached passwords, and it passes "
         "every password when HIBP cannot be reached"
     )
+    keys: frozenset[str] = frozenset()
     try:
-        header, has_keys = breached_passwords.read_header(COMMON_PASSWORDS_PATH)
+        header, keys = breached_passwords.read(path)
     except FileNotFoundError:
-        return f"missing: {COMMON_PASSWORDS_PATH} does not exist, {hibp_only}"
-    if not has_keys:
-        return f"empty: {COMMON_PASSWORDS_PATH} holds no keys, {hibp_only}"
-    if header.get("key_version") != str(breached_passwords.KEY_VERSION):
-        return (
-            f"stale: {COMMON_PASSWORDS_PATH} has key_version "
-            f"{header.get('key_version')!r}, this build reads "
-            f"{breached_passwords.KEY_VERSION}, {hibp_only}"
-        )
-    return None
-
-
-def _load_common_passwords() -> frozenset[str]:
-    """The list's keys, or an empty set (logged) when it checks nothing."""
-    problem = common_password_list_problem()
-    if problem is not None and not problem.startswith("missing"):
+        problem = f"missing: {path} does not exist, {hibp_only}"
+    else:
+        if not keys:
+            problem = f"empty: {path} holds no keys, {hibp_only}"
+        elif header.get("key_version") != str(breached_passwords.KEY_VERSION):
+            problem = (
+                f"stale: {path} has key_version {header.get('key_version')!r}, "
+                f"this build reads {breached_passwords.KEY_VERSION}, {hibp_only}"
+            )
+            keys = frozenset()
+        elif (damage := breached_passwords.damage(header, keys)) is not None:
+            problem = (
+                f"incomplete: {path} is not the file its header describes ({damage}), "
+                f"so it refuses fewer breached passwords than it should; rebuild it "
+                f"and compare (python -m app.breached_passwords --check)"
+            )
+        else:
+            problem = None
+    if problem is not None:
         logger.error("breached-password list %s", problem)
-        return frozenset()
-    try:
-        return breached_passwords.read(COMMON_PASSWORDS_PATH)[1]
-    except FileNotFoundError:
-        logger.error("breached-password list %s", common_password_list_problem())
-        return frozenset()
+    return keys, problem
 
 
-_COMMON_PASSWORDS: frozenset[str] | None = None
+_COMMON_PASSWORDS: dict[str, tuple[frozenset[str], str | None]] = {}
+
+
+def _common_passwords() -> tuple[frozenset[str], str | None]:
+    path = COMMON_PASSWORDS_PATH
+    if path not in _COMMON_PASSWORDS:
+        _COMMON_PASSWORDS[path] = _load_common_passwords(path)
+    return _COMMON_PASSWORDS[path]
 
 
 def check_pwned_password(password: str) -> bool:
@@ -212,14 +230,11 @@ def check_pwned_password(password: str) -> bool:
     SHA-1 is used here purely for the HIBP lookup protocol, not for security;
     usedforsecurity=False satisfies FIPS-mode validation.
     """
-    global _COMMON_PASSWORDS
     settings = get_settings()
     if not settings.pwned_passwords_check:
         return False
 
-    if _COMMON_PASSWORDS is None:
-        _COMMON_PASSWORDS = _load_common_passwords()
-    if breached_passwords.breached_key(password) in _COMMON_PASSWORDS:
+    if breached_passwords.breached_key(password) in _common_passwords()[0]:
         return True
 
     try:
