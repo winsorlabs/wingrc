@@ -115,7 +115,10 @@ docker compose restart backend
 cd backend
 pip install --no-deps -r requirements.lock   # the versions CI and the image use
 pip install --no-deps --no-build-isolation -e ".[dev,ai]"
-export WINGRC_DATABASE_URL=postgresql+psycopg://wingrc:YOUR_PASSWORD@localhost:5432/wingrc
+# Prompted, not typed into the command, so the password stays out of shell
+# history (docs/deployment.md, "Passing a credential without a command line"):
+read -rsp 'Database password: ' PW; echo
+export WINGRC_DATABASE_URL="postgresql+psycopg://wingrc:${PW}@localhost:5432/wingrc"; unset PW
 alembic upgrade head
 uvicorn app.main:app --reload
 ```

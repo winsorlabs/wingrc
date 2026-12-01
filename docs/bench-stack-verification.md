@@ -124,6 +124,16 @@ bench work.
    its values are live's credentials. A bench restored from a live
    snapshot needs live's Fernet key to read stored credentials; that is
    `snapshot-verify`'s concern, by key label, not this file's.
+
+   **No credential on a command line, throwaway or not.** A container
+   outside the clone's compose project, such as a scratch Postgres for a
+   migration test, gets its password from a mode-600 `--env-file` made
+   with `openssl rand`, deleted with the container. Never type `-e
+   POSTGRES_PASSWORD=…`. On 2026-12-01 such a password turned up in
+   wladmin's shell history. It was not live's, but nothing in the
+   history said so: a sweep had to compare it to find out. The patterns
+   are in `docs/deployment.md`, "Passing a credential without a command
+   line".
 3. `docker compose -p wingrc_verify_<date> up -d --build` — own project
    name, no port publishing overrides needed since nothing outside the
    compose network needs to reach it; use `docker compose exec` for

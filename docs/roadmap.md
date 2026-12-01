@@ -13908,6 +13908,99 @@ finding is fixed here.**
   whenever a build misses the cache. Which of the 10-20 to 10-26 rise
   came from a changed base and which from new advisories is the first
   thing to answer. The records' image IDs make that answerable.
+  *Corrected 2026-11-30:* "re-pulled whenever a build misses the cache"
+  was wrong for live. `deploy.sh` builds without `--pull`, and the tag
+  is always in the host's cache, so it is never re-pulled. Live's nginx
+  was built on the `1.29-alpine` pulled 2026-04-15 until 2026-11-30 (next
+  entry).
+
+### The nginx CRITICAL: fixed by moving the base -- 2026-11-30, branch `nginx-base-1.30`
+
+**The finding.** CVE-2026-111497 is an out-of-bounds write in the Brotli
+decoder (CVSS 3.1 9.8). It affects Alpine's `brotli-libs` `1.2.0-r0`,
+fixed in `1.2.1-r0`. It became CRITICAL on 2026-10-29 (previous entry),
+and every deploy from then to 2026-11-28 printed it as nginx's one
+CRITICAL. In that time it was not fixed, not assessed and not accepted:
+"the same as last deploy" was all anyone said of it (Jarrod,
+2026-11-30).
+
+**Disposition: fixed** (Jarrod's first option: rebuild on a base that
+has it fixed). The base moves from `nginx:1.29-alpine` (nginx 1.29.8,
+Alpine 3.23.4) to `nginx:1.30-alpine`, pinned by index digest
+`sha256:8eb04fe3...` (nginx 1.30.8, Alpine 3.24.4, `brotli-libs
+1.2.1-r0`).
+
+**Why the fix had not arrived.** A fixed package existed, and live still
+did not get it, for two reasons:
+- **`deploy.sh` builds without `--pull`.** The host's cached
+  `1.29-alpine` was created 2026-04-15, and every build used it.
+- **The 1.29 line has stopped being updated upstream.** On 2026-11-30
+  the registry's `1.29-alpine` was the same digest as the host's, so
+  even a pull would have fixed nothing. 1.30 is now stable, and
+  `mainline-alpine` is 1.31.
+
+So the floating tag was already a pin, just one nobody could see. The
+digest in the Dockerfile makes it visible. Moving it is now a diff, a
+PR and CI's `image` job.
+
+**Measured 2026-11-30 on wl-util-1.** Trivy 0.69.3, from JSON, base
+images alone, pulled by digest so no host tag moved:
+
+| Base | nginx / Alpine | brotli-libs | CRITICAL | HIGH (distinct) |
+|---|---|---|---|---|
+| `1.29-alpine` (live until now) | 1.29.8 / 3.23.4 | 1.2.0-r0 | 1 | 50 |
+| `1.30-alpine` (taken) | 1.30.8 / 3.24.4 | 1.2.1-r0 | 0 | 6 |
+| `mainline-alpine` | 1.31.10 / 3.24.4 | 1.2.1-r0 | 0 | 6 |
+
+1.30 and 1.31 carry the same packages, so stable is taken.
+
+**Reachability, examined now for the record.** It was never reachable
+as we run nginx, though that was not known until today.
+- **The nginx binary does not link brotli** (`ldd /usr/sbin/nginx`:
+  pcre2, ssl, crypto, z, musl).
+- **What does link it:** `brotli-libs` is required by `libcurl` and
+  `freetype`. In the image, `curl`, the fontconfig tools, libgd and the
+  `ngx_http_image_filter_module` link it.
+- **None of those run.** nginx never runs `curl`, and no `load_module`
+  appears anywhere under `/etc/nginx`, so the image filter is not
+  loaded.
+
+This is context only: the finding is fixed, not assessed away. Loading
+that module, or anything that decodes Brotli, would have made the old
+base reachable.
+
+**Bench, 2026-11-30, `2b87a5b`, project `wingrc_verify_ngx`.** The
+built image ran on the bench network with no host ports and a
+throwaway self-signed certificate.
+- **The image:** nginx 1.30.8, Alpine 3.24.4, `brotli-libs-1.2.1-r0`.
+  `nginx -t` passed on the shipped template.
+- **Requests through it:**
+  - `:80` answered 301 to https;
+  - `/` answered 200 with the SPA and HSTS `max-age=86400`;
+  - `/api/health` answered 200 `ok`, with `components.nginx` and
+    `components.backend` both equal to the commit;
+  - the storage host answered MinIO's 403 XML, so the proxy reached it.
+- **Trivy on the built image:** 0 CRITICAL, 6 HIGH, 7 MEDIUM, 3 LOW, and
+  CVE-2026-111497 absent.
+- **Teardown:** no volume or bind-path diff. Live's containers and its
+  `nginx:1.29-alpine` tag were unchanged.
+
+**What is left.**
+- **The 6 HIGHs, all in `libxml2` `2.13.9-r3`.** CVE-2026-11979, -86138,
+  -86139, -86140, -86142 and -86143, fixed in `-r4` and `-r5`, which
+  this base does not carry yet. libxml2 is linked by the xslt filter
+  module, which is not loaded. They are recorded here and not assessed
+  one by one: they are below the CRITICAL that was asked about, and the
+  next digest move will likely take them.
+- **Tracking.** The disposition is now written down, but no process
+  produced it: Jarrod asked. A customer asking "how do you track
+  vulnerabilities in what you deploy" still gets the deploy output, plus
+  this entry. Proposed, not built: a register of every CRITICAL, each
+  with a disposition of *fixed*, *not reachable (reason)* or *accepted
+  (by whom, when, reopens if)*. `deploy.sh` would flag any CRITICAL the
+  register does not name, and any whose `FixedVersion` is set, meaning
+  a fix exists and moving the pin would take it. This is the previous
+  entry's "who looks, and when", given a shape.
 
 ### V.2. Red and green text and fills pass AA contrast -- found in V.1
 
@@ -15333,6 +15426,12 @@ and anonymizing left every membership in place.
   Test 2 on 2026-11-20. The "3 deactivated" in the read before 0079
   were the three anonymized accounts, which are deactivated too. Those
   steps need an account deactivated first (Jarrod Test 2).
+- **Walked 2026-12-01,** carried in #146's walk. **Reported by
+  Jarrod:** the User Directory shows the old accounts as expected. That
+  is the step reading the Anonymized, Deactivated, Active and Awaiting
+  enrolment states. The other carried steps (the audit rows, the
+  Reactivate and Deactivate dialogs, the deactivated sign-in) are not
+  recorded as checked.
 
 ### The bundled breached-password list does not exist ✅ DONE (2026-11-27, branch `breached-password-list`) -- queued 2026-11-20
 
@@ -16210,7 +16309,22 @@ than from a pasted result:
   comparing the password and exact values.
 
 The live walk is in #146's body. **`.env.pre-storage-account.bak` is
-deleted when that walk passes** (Jarrod, 2026-11-25). Until then it is
+deleted when that walk passes** (Jarrod, 2026-11-25). **Walked
+2026-12-01.** Only what was checked is listed.
+- **Reported by Jarrod:** the org logo displays (the presigned path,
+  signed by the new account).
+- **Read from live's nginx log:**
+  - an evidence object stored 2026-11-19, before the move, downloaded:
+    200, 4,221,913 bytes, at 20:21:19 UTC;
+  - a file uploaded in the walk at 20:21:43 downloaded at 20:21:53: 200,
+    536,465 bytes;
+  - the logo request reached the storage host at 20:44:47: 200, 59,302
+    bytes. The SPA's `index.html` is 391 bytes, so this was the image,
+    not a fallback. The object dates from 2026-07-11.
+
+Whether the uploaded file was deleted, and the `/health` step, are not
+recorded. Jarrod accepted the walk as passed. The copy was deleted the
+same day, confirmed absent on the host, and the rotation followed. Until then it is
 the way back. It is not kept "until someone removes it": every item this
 project has left to intent is still on the host.
 
@@ -16264,15 +16378,113 @@ nothing serving requests needs it now. Jarrod asked for it to be rotated.
   which `deploy.sh` cannot do. That is the hand step 2026-11-18 also
   needed, and `deploy.sh`'s named-service recreate is still not built.
 
+**The rotation, run 2026-12-01** (`docs/deployment.md`, "MinIO's root
+password"). One detached script held the old password in its own
+environment, and was passed to docker only by name. It ran steps 1-2,
+waited for Jarrod's step 3, then ran steps 4-6, gated as follows. Nothing
+printed a value; the record is
+`~claude/wingrc-deploys/20261201-minio-root-rotation/`.
+- **Before:**
+  - `storage_account` read `scoped`;
+  - `env-diff` read `no change` on all four services;
+  - snapshot `20261201T204854Z` (63 tables, 6,572 rows, 36 objects);
+  - MinIO accepted the old password.
+- **Step 3 (Jarrod):** `would fill: MINIO_ROOT_PASSWORD (empty)` then
+  `filled: MINIO_ROOT_PASSWORD`, and nothing else. `.env` was
+  `wladmin:wladmin 640` afterwards.
+- **Step 4, the gate:** `env-diff` printed exactly `backend: no change`,
+  `worker: no change`, `minio: MINIO_ROOT_PASSWORD` and `nginx: no
+  change`. The script compared those four lines byte for byte before
+  any recreate.
+- **Step 5:** `minio` and `nginx` were recreated, on MinIO image
+  `14cea493d9a3` both before and after. Provision ended `the app's
+  account reads scoped`.
+- **Step 6:**
+  - `env-diff` read `no change` for all four;
+  - the old password was **refused**;
+  - `/health` through nginx read `ok`, `storage: ok`, `scoped`, with the
+    three object actions;
+  - `restore-test.sh 20261201T204854Z` gave `verdict:  pass`. That set
+    was taken under the old password and restored under the new one.
+
 **Left on the host, each with the condition that removes it**
 (2026-11-25):
 
 | Item | Removed when | By |
 |---|---|---|
-| `.env.pre-storage-account.bak` | #146's walk passes | Jarrod |
-| MinIO root's old password | the rotation above, right after the copy is deleted | Claude runs, Jarrod's `.env` edit |
+| `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
+| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (below) | Claude runs, Jarrod's `.env` edit |
+| `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
 | Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
+
+### Credential material on wl-util-1: one sweep, 2026-12-01 (Jarrod)
+
+**Why.** `.env.pre-cutover.bak` had sat on the host since 2026-09-29,
+holding a second plaintext copy of the live Fernet key, and nobody
+remembered it. So the host was searched once, and what is there is
+written down.
+
+**How.** One pass as `claude`, reading only what `claude` may read. It
+never read through docker, so docker volumes are listed by name only.
+It printed paths, names and pattern names, never a value; the script is
+`.scratch/cred_sweep.sh`.
+- **By name:** env files, backups, keys, dumps, credential files and
+  tool configs.
+- **By content:** 23,668 readable text files, matched against seven
+  named patterns (secret assignments, URLs with a password, private key
+  blocks, WinGRC, Anthropic and GitHub tokens, and `MC_HOST_` with
+  credentials).
+- **Against live:** every hit outside a tracked repository file, and
+  every bench `.env`, was compared by SHA-256 with each value in live's
+  `.env`. That was 289 files.
+
+**Result: the sweep found no live secret in what it could read.** It
+could not read three places: wladmin's shell history, wladmin's
+`.docker/`, and `/root`. **One of them held credentials.** wladmin's
+`.bash_history` had Postgres credentials for a throwaway test container
+(`wingrc_test_pg` on `wingrc_migration_test`), typed on a command line.
+- **Checked by Jarrod, 2026-12-01:** one distinct value, compared with
+  live's `POSTGRES_PASSWORD` by whole-line match, printing only
+  MATCH/nomatch. It was nomatch, so no rotation was needed.
+- **Cleared:** the lines and the in-memory history.
+
+So "nothing found" holds only for the readable part, and this entry must
+not be read as a clean host. It is the second credential in a week found
+where nobody meant to leave one. The first was the `.env` copy. The
+durable fix is a convention in the guides, not this cleanup
+(`docs/deployment.md`, "Passing a credential without a command line").
+
+**Within what it could read:**
+- **The live-value comparison found 0 of 289 files.** It was checked
+  against a known positive: run over live's `.env`, it matched every
+  secret there (8 names; the others share a value with one of them).
+- **The 2,267 matches shaped like an API token were all compose
+  resource names** (`wingrc_verify_…`, `…_default`), none a token.
+- **Tracked repository files** (the 167 bench clones' compose files,
+  docs and CI) carry the documented example credentials, not secrets.
+- **No DNSimple token is on the host, by design.** DNS-01 is manual
+  (`docs/wl-util-1-worked-example-deployment.md`).
+- **No stopped container, and nothing in `claude`'s crontab.**
+
+**What is there, with an owner and a condition:**
+
+| Item | What it holds | Read? | Removed when / by |
+|---|---|---|---|
+| `/home/wladmin/dev/wingrc/.env` | the live secrets | names only | kept: it is the deployment's |
+| `/var/lib/wingrc-snapshots/wingrc/` | live snapshots: database dumps with password hashes, encrypted connector credentials, and objects. No Fernet key (by design) | no (`10001`, 700) | kept: the 14-set rotation |
+| docker volume `wingrc_backend_backups` | per the 2026-09-29 record, `/backups/pre-cutover-20260929T141914Z.dump`: a full database dump from before the RLS cutover | no (contents not read through docker) | **open: Jarrod to decide.** It is the cutover's second way back, as the `.env` copy was, and is superseded by the snapshots |
+| `/var/lib/wingrc-snapshots/{s3a,s3b,wingrc_verify_s3a}/` | bench snapshot sets from 2026-11-23 (the storage-account benches) on the system path; whether they were made from a copy of live data is not known | no (`10001`, 700) | `scripts/bench-cleanup.sh`, sudo (Jarrod) |
+| `/home/claude/bench/s3{a,b,c}/.bench/snapshots/` | the same benches' snapshot directories | no (`10001`, 700) | the same |
+| docker volumes `s3a_minio_data`, `s3b_minio_data`, and two anonymous volumes (`568e42d8…`, `8605198b…`), all 2026-11-23 | bench object stores | no | the same |
+| 15 bench `.env` files under `/home/claude/bench/` | throwaway secrets generated per bench; no live value (compared); no stack or volume of theirs remains except the `s3` ones above | names only | with the bench directories (bench-cleanup) |
+| `/home/wladmin/.bash_history` | Postgres credentials for a throwaway test container (`wingrc_test_pg`), not live's (Jarrod's MATCH/nomatch check: nomatch) | by Jarrod | **cleared 2026-12-01** (Jarrod) |
+| `/home/wladmin/.docker/`, `.ssh/`, `.local/`, `.cache/`, `.claude/sessions/` | not known | no (wladmin, 700) | Jarrod to look; `.docker/config.json` is where a registry login would sit |
+| `/root` (history, crontab with the snapshot line) | not known | no | **Jarrod to check `.bash_history`** and report the count of secret-shaped lines |
+
+`/home/wladmin/.claude/file-history/` held two old file versions with a
+password-bearing URL. Neither matches a live value. They are wladmin's
+Claude Code history, readable at 664.
 
 ### A deployment that stays on root is told only by /health -- recorded 2026-11-24 (Jarrod's question on #146)
 
@@ -16371,6 +16583,15 @@ answers to the design.**
   the operator can fix, not something only a release fixes or the
   operator clears by disabling a control. Live's banner is empty on day
   one, which is the true state.
+  **Walked 2026-12-01 (Jarrod), on #152's deploy (`105819f`).** As
+  msp_admin there was no banner, and the endpoint answered
+  `{"warnings":[]}`. As Test Customer there was no banner, and the
+  endpoint answered `{"detail":"Requires one of: msp_admin"}`. That is
+  the 403's body: the browser shows the body, not the status code.
+  Live's nginx access log has that request at 20:19:09 UTC as 403, after
+  200s for msp_admin. **Reported by Jarrod:** signed in as both, he saw
+  the banner absent and the endpoint's answers above. The optional
+  breached-password change is not recorded as checked.
 - **Bench, 2026-11-26 01:28 to 01:37 UTC, wl-util-1** (`0eb7429`, project
   `wingrc_verify_hsp`). Each `/health` call was timed from inside the
   backend:
