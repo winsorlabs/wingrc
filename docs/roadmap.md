@@ -16406,6 +16406,23 @@ printed a value; the record is
     three object actions;
   - `restore-test.sh 20261201T204854Z` gave `verdict:  pass`. That set
     was taken under the old password and restored under the new one.
+- **Jarrod's checks, read back from nginx's access log (22:59-23:00Z):**
+  - **The logo:** the org profile's presigned logo URL was answered 200
+    with 59,302 bytes. The request's path is a bucket key, which only
+    the storage host's server block proxies to MinIO (the app host would
+    answer it with the 391-byte `index.html`).
+  - **Evidence downloads:** three `…/evidence/{id}/download` requests,
+    each 200, with 629,031, 536,465 and 1,686 bytes. The backend reads
+    each object with the app's account. All three objects predate the
+    rotation. Two also predate the storage-account move: one is dated
+    2026-10-05 and one 2026-11-17. The third is dated 2026-12-01 20:21Z,
+    which is before the snapshot.
+- **Closed 2026-12-01.** This was the last default or shared credential
+  the project had listed. The others, each retired earlier, were:
+  - the auth-flow secret;
+  - compose's default credentials;
+  - the database owner serving requests;
+  - the app's use of MinIO root, replaced by its own account.
 
 **Left on the host, each with the condition that removes it**
 (2026-11-25):
@@ -16413,7 +16430,7 @@ printed a value; the record is
 | Item | Removed when | By |
 |---|---|---|
 | `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
-| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (below) | Claude runs, Jarrod's `.env` edit |
+| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (above) | Claude runs, Jarrod's `.env` edit |
 | `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
 | Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
