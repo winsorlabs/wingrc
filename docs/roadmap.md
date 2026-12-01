@@ -16439,7 +16439,23 @@ It printed paths, names and pattern names, never a value; the script is
   every bench `.env`, was compared by SHA-256 with each value in live's
   `.env`. That was 289 files.
 
-**Result: no file outside live's `.env` holds a live secret.**
+**Result: the sweep found no live secret in what it could read.** It
+could not read three places: wladmin's shell history, wladmin's
+`.docker/`, and `/root`. **One of them held credentials.** wladmin's
+`.bash_history` had Postgres credentials for a throwaway test container
+(`wingrc_test_pg` on `wingrc_migration_test`), typed on a command line.
+- **Checked by Jarrod, 2026-12-01:** one distinct value, compared with
+  live's `POSTGRES_PASSWORD` by whole-line match, printing only
+  MATCH/nomatch. It was nomatch, so no rotation was needed.
+- **Cleared:** the lines and the in-memory history.
+
+So "nothing found" holds only for the readable part, and this entry must
+not be read as a clean host. It is the second credential in a week found
+where nobody meant to leave one. The first was the `.env` copy. The
+durable fix is a convention in the guides, not this cleanup
+(`docs/deployment.md`, "Passing a credential without a command line").
+
+**Within what it could read:**
 - **The live-value comparison found 0 of 289 files.** It was checked
   against a known positive: run over live's `.env`, it matched every
   secret there (8 names; the others share a value with one of them).
@@ -16462,8 +16478,9 @@ It printed paths, names and pattern names, never a value; the script is
 | `/home/claude/bench/s3{a,b,c}/.bench/snapshots/` | the same benches' snapshot directories | no (`10001`, 700) | the same |
 | docker volumes `s3a_minio_data`, `s3b_minio_data`, and two anonymous volumes (`568e42d8…`, `8605198b…`), all 2026-11-23 | bench object stores | no | the same |
 | 15 bench `.env` files under `/home/claude/bench/` | throwaway secrets generated per bench; no live value (compared); no stack or volume of theirs remains except the `s3` ones above | names only | with the bench directories (bench-cleanup) |
-| `/home/wladmin/.bash_history`, `.ssh/`, `.docker/`, `.local/`, `.cache/`, `.claude/sessions/` | not known | no (wladmin, 600/700) | **Jarrod to look**: a shell history is where a typed secret stays |
-| `/root` (history, crontab with the snapshot line) | not known | no | Jarrod (root) |
+| `/home/wladmin/.bash_history` | Postgres credentials for a throwaway test container (`wingrc_test_pg`), not live's (Jarrod's MATCH/nomatch check: nomatch) | by Jarrod | **cleared 2026-12-01** (Jarrod) |
+| `/home/wladmin/.docker/`, `.ssh/`, `.local/`, `.cache/`, `.claude/sessions/` | not known | no (wladmin, 700) | Jarrod to look; `.docker/config.json` is where a registry login would sit |
+| `/root` (history, crontab with the snapshot line) | not known | no | **Jarrod to check `.bash_history`** and report the count of secret-shaped lines |
 
 `/home/wladmin/.claude/file-history/` held two old file versions with a
 password-bearing URL. Neither matches a live value. They are wladmin's

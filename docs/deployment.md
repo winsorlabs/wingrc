@@ -541,6 +541,75 @@ again. A half-corrected table is worse than a restored one.
 never touches the object store. It is not enough to recover a deployment:
 see the next section.
 
+## Passing a credential without a command line
+
+**The rule: a credential's value never appears in a command you type,
+or in the arguments of a command a script runs.** Pass it by name, from
+a file or from a prompt.
+
+A value on a command line goes three places nobody meant it to:
+- **the shell's history file**, where it stays after the work is done;
+- **`ps` and `/proc/<pid>/cmdline`**, readable by every user on the host
+  while the command runs;
+- **whatever captures the terminal:** scrollback, a pasted log, a
+  transcript.
+
+On 2026-12-01 a host sweep found Postgres credentials for a throwaway
+test container in a shell history. A week earlier, a forgotten `.env`
+copy held the live Fernet key (`docs/roadmap.md`, "Credential material on
+wl-util-1"). "Remember not to type it" is not a control.
+
+**The services: `.env`.** Compose reads `.env` (mode 640), and nothing
+is typed. New secrets come from `deploy/generate-env.sh NAME`, which
+prints names only.
+
+**A one-off container: `--env-file`, from a file made with mode 600.**
+```bash
+( umask 077; printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > ~/pg-test.env )
+docker run -d --name wingrc_test_pg --env-file ~/pg-test.env postgres:18
+# ... and when the container goes:
+docker rm -f wingrc_test_pg && rm ~/pg-test.env
+```
+- **What history records:** the text `$(openssl rand -hex 24)`, never its
+  output.
+- **What `ps` shows:** `printf` and `export` are bash builtins, so they
+  start no process, and the value never appears there.
+- **Removal:** the file goes with the container.
+
+**A value you have to enter, such as a vendor's API key: `read -s`.**
+It prompts without echoing and records nothing. `-e NAME`, with no
+`=value`, makes docker take the value from its own environment.
+```bash
+read -rsp 'API key: ' ANTHROPIC_API_KEY; echo; export ANTHROPIC_API_KEY
+docker compose exec -T -e ANTHROPIC_API_KEY backend …
+unset ANTHROPIC_API_KEY
+```
+
+**A value already in `.env`: read it by name.** The MinIO rotation's
+step 2 does this: `export MC_HOST_old="…$(grep '^MINIO_ROOT_PASSWORD=' .env | cut -d= -f2-)…"`.
+The value goes from the file into the environment without being typed
+or printed.
+
+**`psql` inside the database container: let the container expand the
+name.** Single-quote the command, so the variable is read inside the
+container, never from your command line:
+`docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d wingrc'`.
+
+**A backstop, not the rule: a leading space.** wl-util-1's accounts run
+with `HISTCONTROL=ignoreboth` (`~/.bashrc`, checked 2026-12-01 for
+wladmin and claude), so a command starting with a space is not written
+to history. It does not keep the value out of `ps` or the scrollback.
+And it works only when someone remembers the space: it was set the
+whole time the test-container password went into history.
+
+**What stays visible anyway.** A value passed with `-e` or `--env-file`
+is in the container's configuration, which `docker inspect` shows to
+anyone in the `docker` group. That group is root-equivalent, so this is
+the edge of who runs the host, not a leak this convention can close.
+
+**Finding what slipped through** is the sweep in the roadmap entry
+above. Nothing runs it on a schedule.
+
 ## Moving off a default credential
 
 For a deployment started before 2026-11-17, when compose supplied public
