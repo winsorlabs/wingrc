@@ -13992,6 +13992,28 @@ throwaway self-signed certificate.
   module, which is not loaded. They are recorded here and not assessed
   one by one: they are below the CRITICAL that was asked about, and the
   next digest move will likely take them.
+- **Deployed 2026-12-01** (#153, `4192ba4`, snapshot `20261201T230207Z`
+  first, `deploy exit 0`). On live, afterwards:
+  - **The version:** `nginx -v` in the running container printed
+    `nginx/1.30.8`.
+  - **The scan:** Trivy on the running image (`b424d0de9e42`), read
+    from JSON, found **CRITICAL 0**, 8 HIGH, 7 MEDIUM, 5 LOW and
+    3 UNKNOWN.
+  - **The logo:** a presigned URL made in the backend (never printed),
+    fetched through `storage.dev.wingrc.us`, came back 200 `image/png`:
+    59,302 bytes that start with the PNG signature, not the 391-byte
+    `index.html`.
+  - **Jarrod's two checks**, the site loading and the downloads through
+    the storage host, are his to do.
+- **New since the bench: a HIGH in OpenSSL.** Two of the 8 HIGHs were
+  not there on 2026-11-30. They are CVE-2026-124709 in `libssl3` and
+  `libcrypto3` `3.5.9-r1`, fixed in `-r2`. The Trivy database moved
+  between the two scans; the image did not. Unlike libxml2, nginx
+  links OpenSSL and uses it on every TLS connection. So reachability
+  cannot be dismissed the way the brotli CRITICAL was. Not assessed
+  yet: it is below CRITICAL, and what the CVE needs in order to be
+  triggered has not been read. It is the first case for the register
+  below.
 - **Tracking.** The disposition is now written down, but no process
   produced it: Jarrod asked. A customer asking "how do you track
   vulnerabilities in what you deploy" still gets the deploy output, plus
