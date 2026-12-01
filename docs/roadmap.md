@@ -16378,13 +16378,43 @@ nothing serving requests needs it now. Jarrod asked for it to be rotated.
   which `deploy.sh` cannot do. That is the hand step 2026-11-18 also
   needed, and `deploy.sh`'s named-service recreate is still not built.
 
+**The rotation, run 2026-12-01** (`docs/deployment.md`, "MinIO's root
+password"). One detached script held the old password in its own
+environment, and was passed to docker only by name. It ran steps 1-2,
+waited for Jarrod's step 3, then ran steps 4-6, gated as follows. Nothing
+printed a value; the record is
+`~claude/wingrc-deploys/20261201-minio-root-rotation/`.
+- **Before:**
+  - `storage_account` read `scoped`;
+  - `env-diff` read `no change` on all four services;
+  - snapshot `20261201T204854Z` (63 tables, 6,572 rows, 36 objects);
+  - MinIO accepted the old password.
+- **Step 3 (Jarrod):** `would fill: MINIO_ROOT_PASSWORD (empty)` then
+  `filled: MINIO_ROOT_PASSWORD`, and nothing else. `.env` was
+  `wladmin:wladmin 640` afterwards.
+- **Step 4, the gate:** `env-diff` printed exactly `backend: no change`,
+  `worker: no change`, `minio: MINIO_ROOT_PASSWORD` and `nginx: no
+  change`. The script compared those four lines byte for byte before
+  any recreate.
+- **Step 5:** `minio` and `nginx` were recreated, on MinIO image
+  `14cea493d9a3` both before and after. Provision ended `the app's
+  account reads scoped`.
+- **Step 6:**
+  - `env-diff` read `no change` for all four;
+  - the old password was **refused**;
+  - `/health` through nginx read `ok`, `storage: ok`, `scoped`, with the
+    three object actions;
+  - `restore-test.sh 20261201T204854Z` gave `verdict:  pass`. That set
+    was taken under the old password and restored under the new one.
+
 **Left on the host, each with the condition that removes it**
 (2026-11-25):
 
 | Item | Removed when | By |
 |---|---|---|
-| `.env.pre-storage-account.bak` | #146's walk passes (passed 2026-12-01) | Jarrod |
-| MinIO root's old password | the rotation above, right after the copy is deleted | Claude runs, Jarrod's `.env` edit |
+| `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
+| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (below) | Claude runs, Jarrod's `.env` edit |
+| `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
 | Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
 
