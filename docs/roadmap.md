@@ -17928,6 +17928,83 @@ document approval and review states, and the onboarding approval queue.
 This item is the rule going forward, so the next slice inherits it rather
 than rediscovering it.
 
+### The with-research generate timed out at 60 s on live -- found 2026-12-01, branch `long-route-window`
+
+**The defect.** nginx's 300 s window was an exact-match location,
+`location = /api/admin/products/import/from-documents`. Three other routes
+wait on something outside the database and fell through to `location
+/api/`, which has nginx's default 60 s `proxy_read_timeout`:
+- `from-documents-with-research`;
+- `research/suggest-urls`, a model call;
+- `research/fetch`, up to ten other sites.
+
+The first two have a product id in the path, so no exact match could
+reach them without regex locations, and this config has none. A plain
+generate took 154 s on live on 2026-11-19. A with-research generate
+would therefore get a 504 at 60 s while the backend finished, billed the
+model calls, and threw the result away. Nobody had tried one on live.
+
+**The sibling: the 1 MB upload limit** (below, "On live, an evidence
+file over 1 MB is refused by nginx"). The defect is the same, in the same
+file: one route set by exact match, and its siblings left on a default
+nobody chose. That one was found when Jarrod hit a 413, and this one
+before anyone hit it. The 2026-11-19 entry below named this timeout as
+"Not measured".
+
+**Reproduced 2026-12-01 against live's running nginx image**
+(`b424d0de9e42`, #153), on wl-util-1, on an isolated network. The
+upstream was a stub, answering as `backend` and `minio`, that sleeps
+75 s, so no app, database or model call was involved:
+
+| Route | Live's image | The fix (`2633bbb`) |
+|---|---|---|
+| `import/from-documents` | 200 after 75.0 s | 200 after 75.0 s |
+| `{id}/import/from-documents-with-research` | **504 after 60.1 s** | 200 after 75.0 s |
+| `{id}/research/suggest-urls` | **504 after 60.1 s** | 200 after 75.0 s |
+| `{id}/research/fetch` | **504 after 60.1 s** | 200 after 75.0 s |
+| `/api/orgs` (not run on live's image) | | 504 after 60.0 s |
+
+nginx's own log named each 504 `upstream timed out ... while reading
+response header from upstream`. The containers and network were removed
+(counted 0 and 0), and so were the bench clone and image.
+
+**The fix, for the class.**
+- **nginx:** the window is now a prefix, `location /api/admin/products/`.
+  It covers all four routes and leaves the rest of `/api/` at 60 s. The
+  `/api/orgs` row shows that: it still gets a 504 at 60 s.
+- **How a route gets the window without anyone remembering:** a route
+  that waits outside the database already has to call
+  `db.end_transaction` before the wait (CLAUDE.md). So
+  `tests/test_long_route_window.py` finds the waiting routes by that call
+  and models nginx's choice of location: an exact match, else the
+  longest prefix. It then fails on any waiting route that gets less
+  than 300 s.
+  - The test also writes the four routes out, and refuses a regex
+    location, which its model of nginx does not cover.
+  - Its precondition places `/api/health` under `/api/` at 60 s. That
+    precondition caught its first draft: `/api/`'s body holds
+    `${WINGRC_BUILD_SHA}`, so a brace-free pattern skipped the location,
+    and every API path looked as if it went to `/`.
+  - **Mutation:** against `main`'s `nginx.conf` it fails, naming exactly
+    the three routes, each at `/api/` with 60 s and 60 s.
+- **What the prefix costs:** every other `/api/admin/products/` route also
+  gets 300 s. A request to one of those that hangs holds its connection
+  for up to five minutes, not one. Those routes are msp_admin or
+  consultant_admin only, and few. Exact matches would avoid this, but
+  they cannot reach a path with an id in it.
+
+**300 s does not hold a with-research generate, and is not raised to fit.**
+That route makes the document's model call (154 s on live, one document)
+and then one call per approved page, in sequence: up to
+`MAX_PAGES_PER_RUN = 10`, each up to 8,192 output tokens. That is an
+estimate from the code, not a measurement. 154 s leaves 146 s of the
+window for every page call. The window therefore stops a 504 at 60 s; it
+does not make the route finish. The way out is the generate as a
+background job ("Where this is going", in the next entry), not a larger
+number. T.2's recommendation pass adds per-row reasoning and citations
+to the same request, so T.2 is what forces that job (Tool Import T.2,
+2026-12-01).
+
 ### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
 
 **The first defect found that degrades the product for everyone at once**
@@ -18204,7 +18281,8 @@ result are the new work.
   - `from-documents-with-research` and the two research routes also keep
     `/api/`'s 60 s `proxy_read_timeout`, against 154 s for the generate
     above. By the config they would get a 504 while the backend carries
-    on. Not measured.
+    on. Not measured. **Measured 2026-12-01, and fixed:** "The
+    with-research generate timed out at 60 s on live", above.
   - **It is a broken feature on live, not a capacity risk,** which is why
     it is first. It is tied to the next finding: raising the limit for
     every route before uploads stream turns that one on for every route.
