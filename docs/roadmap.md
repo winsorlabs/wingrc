@@ -13992,6 +13992,28 @@ throwaway self-signed certificate.
   module, which is not loaded. They are recorded here and not assessed
   one by one: they are below the CRITICAL that was asked about, and the
   next digest move will likely take them.
+- **Deployed 2026-12-01** (#153, `4192ba4`, snapshot `20261201T230207Z`
+  first, `deploy exit 0`). On live, afterwards:
+  - **The version:** `nginx -v` in the running container printed
+    `nginx/1.30.8`.
+  - **The scan:** Trivy on the running image (`b424d0de9e42`), read
+    from JSON, found **CRITICAL 0**, 8 HIGH, 7 MEDIUM, 5 LOW and
+    3 UNKNOWN.
+  - **The logo:** a presigned URL made in the backend (never printed),
+    fetched through `storage.dev.wingrc.us`, came back 200 `image/png`:
+    59,302 bytes that start with the PNG signature, not the 391-byte
+    `index.html`.
+  - **Jarrod's two checks**, the site loading and the downloads through
+    the storage host, are his to do.
+- **New since the bench: a HIGH in OpenSSL.** Two of the 8 HIGHs were
+  not there on 2026-11-30. They are CVE-2026-124709 in `libssl3` and
+  `libcrypto3` `3.5.9-r1`, fixed in `-r2`. The Trivy database moved
+  between the two scans; the image did not. Unlike libxml2, nginx
+  links OpenSSL and uses it on every TLS connection. So reachability
+  cannot be dismissed the way the brotli CRITICAL was. Not assessed
+  yet: it is below CRITICAL, and what the CVE needs in order to be
+  triggered has not been read. It is the first case for the register
+  below.
 - **Tracking.** The disposition is now written down, but no process
   produced it: Jarrod asked. A customer asking "how do you track
   vulnerabilities in what you deploy" still gets the deploy output, plus
@@ -16406,6 +16428,23 @@ printed a value; the record is
     three object actions;
   - `restore-test.sh 20261201T204854Z` gave `verdict:  pass`. That set
     was taken under the old password and restored under the new one.
+- **Jarrod's checks, read back from nginx's access log (22:59-23:00Z):**
+  - **The logo:** the org profile's presigned logo URL was answered 200
+    with 59,302 bytes. The request's path is a bucket key, which only
+    the storage host's server block proxies to MinIO (the app host would
+    answer it with the 391-byte `index.html`).
+  - **Evidence downloads:** three `…/evidence/{id}/download` requests,
+    each 200, with 629,031, 536,465 and 1,686 bytes. The backend reads
+    each object with the app's account. All three objects predate the
+    rotation. Two also predate the storage-account move: one is dated
+    2026-10-05 and one 2026-11-17. The third is dated 2026-12-01 20:21Z,
+    which is before the snapshot.
+- **Closed 2026-12-01.** This was the last default or shared credential
+  the project had listed. The others, each retired earlier, were:
+  - the auth-flow secret;
+  - compose's default credentials;
+  - the database owner serving requests;
+  - the app's use of MinIO root, replaced by its own account.
 
 **Left on the host, each with the condition that removes it**
 (2026-11-25):
@@ -16413,7 +16452,7 @@ printed a value; the record is
 | Item | Removed when | By |
 |---|---|---|
 | `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
-| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (below) | Claude runs, Jarrod's `.env` edit |
+| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (above) | Claude runs, Jarrod's `.env` edit |
 | `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
 | Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
