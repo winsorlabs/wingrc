@@ -16418,6 +16418,57 @@ printed a value; the record is
 | Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
 
+### Credential material on wl-util-1: one sweep, 2026-12-01 (Jarrod)
+
+**Why.** `.env.pre-cutover.bak` had sat on the host since 2026-09-29,
+holding a second plaintext copy of the live Fernet key, and nobody
+remembered it. So the host was searched once, and what is there is
+written down.
+
+**How.** One pass as `claude`, reading only what `claude` may read. It
+never read through docker, so docker volumes are listed by name only.
+It printed paths, names and pattern names, never a value; the script is
+`.scratch/cred_sweep.sh`.
+- **By name:** env files, backups, keys, dumps, credential files and
+  tool configs.
+- **By content:** 23,668 readable text files, matched against seven
+  named patterns (secret assignments, URLs with a password, private key
+  blocks, WinGRC, Anthropic and GitHub tokens, and `MC_HOST_` with
+  credentials).
+- **Against live:** every hit outside a tracked repository file, and
+  every bench `.env`, was compared by SHA-256 with each value in live's
+  `.env`. That was 289 files.
+
+**Result: no file outside live's `.env` holds a live secret.**
+- **The live-value comparison found 0 of 289 files.** It was checked
+  against a known positive: run over live's `.env`, it matched every
+  secret there (8 names; the others share a value with one of them).
+- **The 2,267 matches shaped like an API token were all compose
+  resource names** (`wingrc_verify_…`, `…_default`), none a token.
+- **Tracked repository files** (the 167 bench clones' compose files,
+  docs and CI) carry the documented example credentials, not secrets.
+- **No DNSimple token is on the host, by design.** DNS-01 is manual
+  (`docs/wl-util-1-worked-example-deployment.md`).
+- **No stopped container, and nothing in `claude`'s crontab.**
+
+**What is there, with an owner and a condition:**
+
+| Item | What it holds | Read? | Removed when / by |
+|---|---|---|---|
+| `/home/wladmin/dev/wingrc/.env` | the live secrets | names only | kept: it is the deployment's |
+| `/var/lib/wingrc-snapshots/wingrc/` | live snapshots: database dumps with password hashes, encrypted connector credentials, and objects. No Fernet key (by design) | no (`10001`, 700) | kept: the 14-set rotation |
+| docker volume `wingrc_backend_backups` | per the 2026-09-29 record, `/backups/pre-cutover-20260929T141914Z.dump`: a full database dump from before the RLS cutover | no (contents not read through docker) | **open: Jarrod to decide.** It is the cutover's second way back, as the `.env` copy was, and is superseded by the snapshots |
+| `/var/lib/wingrc-snapshots/{s3a,s3b,wingrc_verify_s3a}/` | bench snapshot sets from 2026-11-23 (the storage-account benches) on the system path; whether they were made from a copy of live data is not known | no (`10001`, 700) | `scripts/bench-cleanup.sh`, sudo (Jarrod) |
+| `/home/claude/bench/s3{a,b,c}/.bench/snapshots/` | the same benches' snapshot directories | no (`10001`, 700) | the same |
+| docker volumes `s3a_minio_data`, `s3b_minio_data`, and two anonymous volumes (`568e42d8…`, `8605198b…`), all 2026-11-23 | bench object stores | no | the same |
+| 15 bench `.env` files under `/home/claude/bench/` | throwaway secrets generated per bench; no live value (compared); no stack or volume of theirs remains except the `s3` ones above | names only | with the bench directories (bench-cleanup) |
+| `/home/wladmin/.bash_history`, `.ssh/`, `.docker/`, `.local/`, `.cache/`, `.claude/sessions/` | not known | no (wladmin, 600/700) | **Jarrod to look**: a shell history is where a typed secret stays |
+| `/root` (history, crontab with the snapshot line) | not known | no | Jarrod (root) |
+
+`/home/wladmin/.claude/file-history/` held two old file versions with a
+password-bearing URL. Neither matches a live value. They are wladmin's
+Claude Code history, readable at 664.
+
 ### A deployment that stays on root is told only by /health -- recorded 2026-11-24 (Jarrod's question on #146)
 
 **What it does today.** `storage_account: unscoped` is reported, and
