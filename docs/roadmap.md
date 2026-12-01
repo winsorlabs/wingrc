@@ -15426,9 +15426,12 @@ and anonymizing left every membership in place.
   Test 2 on 2026-11-20. The "3 deactivated" in the read before 0079
   were the three anonymized accounts, which are deactivated too. Those
   steps need an account deactivated first (Jarrod Test 2).
-- **Walked 2026-12-01,** with Jarrod Test 2 deactivated first and
-  carried in #146's walk. Jarrod ran most of the steps and accepted all
-  as working; which steps were skipped was not recorded.
+- **Walked 2026-12-01,** carried in #146's walk. **Reported by
+  Jarrod:** the User Directory shows the old accounts as expected. That
+  is the step reading the Anonymized, Deactivated, Active and Awaiting
+  enrolment states. The other carried steps (the audit rows, the
+  Reactivate and Deactivate dialogs, the deactivated sign-in) are not
+  recorded as checked.
 
 ### The bundled breached-password list does not exist ✅ DONE (2026-11-27, branch `breached-password-list`) -- queued 2026-11-20
 
@@ -16307,10 +16310,21 @@ than from a pasted result:
 
 The live walk is in #146's body. **`.env.pre-storage-account.bak` is
 deleted when that walk passes** (Jarrod, 2026-11-25). **Walked
-2026-12-01:** Jarrod ran most of the steps, together with the carried
-User Directory steps and #151's banner checks, and accepted all of them
-as working. Which steps were skipped was not recorded. The condition
-for deleting the copy is met, and the rotation follows the deletion. Until then it is
+2026-12-01.** Only what was checked is listed.
+- **Reported by Jarrod:** the org logo displays (the presigned path,
+  signed by the new account).
+- **Read from live's nginx log:**
+  - an evidence object stored 2026-11-19, before the move, downloaded:
+    200, 4,221,913 bytes, at 20:21:19 UTC;
+  - a file uploaded in the walk at 20:21:43 downloaded at 20:21:53: 200,
+    536,465 bytes;
+  - the logo request reached the storage host at 20:44:47: 200, 59,302
+    bytes. The SPA's `index.html` is 391 bytes, so this was the image,
+    not a fallback. The object dates from 2026-07-11.
+
+Whether the uploaded file was deleted, and the `/health` step, are not
+recorded. Jarrod accepted the walk as passed. The copy was deleted the
+same day, confirmed absent on the host, and the rotation followed. Until then it is
 the way back. It is not kept "until someone removes it": every item this
 project has left to intent is still on the host.
 
@@ -16477,7 +16491,9 @@ answers to the design.**
   endpoint answered `{"detail":"Requires one of: msp_admin"}`. That is
   the 403's body: the browser shows the body, not the status code.
   Live's nginx access log has that request at 20:19:09 UTC as 403, after
-  200s for msp_admin. Accepted as working with the rest of the walk.
+  200s for msp_admin. **Reported by Jarrod:** signed in as both, he saw
+  the banner absent and the endpoint's answers above. The optional
+  breached-password change is not recorded as checked.
 - **Bench, 2026-11-26 01:28 to 01:37 UTC, wl-util-1** (`0eb7429`, project
   `wingrc_verify_hsp`). Each `/health` call was timed from inside the
   backend:
