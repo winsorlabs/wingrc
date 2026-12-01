@@ -575,6 +575,12 @@ docker rm -f wingrc_test_pg && rm ~/pg-test.env
 - **What `ps` shows:** `printf` and `export` are bash builtins, so they
   start no process, and the value never appears there.
 - **Removal:** the file goes with the container.
+- **Checked on wl-util-1, 2026-12-01.** The container started and took
+  the password. No process's `/proc/<pid>/cmdline` held it, among 188
+  processes read by a reader that took the value from the file, not its
+  arguments. A process given the value as an argument was found, so the
+  reader can find one. The first try grepped `ps` with the value as
+  `grep`'s argument, and counted itself.
 
 **A value you have to enter, such as a vendor's API key: `read -s`.**
 It prompts without echoing and records nothing. `-e NAME`, with no
