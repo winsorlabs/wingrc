@@ -15426,6 +15426,9 @@ and anonymizing left every membership in place.
   Test 2 on 2026-11-20. The "3 deactivated" in the read before 0079
   were the three anonymized accounts, which are deactivated too. Those
   steps need an account deactivated first (Jarrod Test 2).
+- **Walked 2026-12-01,** with Jarrod Test 2 deactivated first and
+  carried in #146's walk. Jarrod ran most of the steps and accepted all
+  as working; which steps were skipped was not recorded.
 
 ### The bundled breached-password list does not exist ✅ DONE (2026-11-27, branch `breached-password-list`) -- queued 2026-11-20
 
@@ -16303,7 +16306,11 @@ than from a pasted result:
   comparing the password and exact values.
 
 The live walk is in #146's body. **`.env.pre-storage-account.bak` is
-deleted when that walk passes** (Jarrod, 2026-11-25). Until then it is
+deleted when that walk passes** (Jarrod, 2026-11-25). **Walked
+2026-12-01:** Jarrod ran most of the steps, together with the carried
+User Directory steps and #151's banner checks, and accepted all of them
+as working. Which steps were skipped was not recorded. The condition
+for deleting the copy is met, and the rotation follows the deletion. Until then it is
 the way back. It is not kept "until someone removes it": every item this
 project has left to intent is still on the host.
 
@@ -16362,7 +16369,7 @@ nothing serving requests needs it now. Jarrod asked for it to be rotated.
 
 | Item | Removed when | By |
 |---|---|---|
-| `.env.pre-storage-account.bak` | #146's walk passes | Jarrod |
+| `.env.pre-storage-account.bak` | #146's walk passes (passed 2026-12-01) | Jarrod |
 | MinIO root's old password | the rotation above, right after the copy is deleted | Claude runs, Jarrod's `.env` edit |
 | Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
@@ -16464,6 +16471,13 @@ answers to the design.**
   the operator can fix, not something only a release fixes or the
   operator clears by disabling a control. Live's banner is empty on day
   one, which is the true state.
+  **Walked 2026-12-01 (Jarrod), on #152's deploy (`105819f`).** As
+  msp_admin there was no banner, and the endpoint answered
+  `{"warnings":[]}`. As Test Customer there was no banner, and the
+  endpoint answered `{"detail":"Requires one of: msp_admin"}`. That is
+  the 403's body: the browser shows the body, not the status code.
+  Live's nginx access log has that request at 20:19:09 UTC as 403, after
+  200s for msp_admin. Accepted as working with the rest of the walk.
 - **Bench, 2026-11-26 01:28 to 01:37 UTC, wl-util-1** (`0eb7429`, project
   `wingrc_verify_hsp`). Each `/health` call was timed from inside the
   backend:
