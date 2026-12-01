@@ -18,11 +18,14 @@ a case the source never had, through the change-password endpoint.
 
 **The file holds keys, not passwords** (Jarrod, 2026-11-27). A line is the
 first 16 hex digits (64 bits) of SHA-256 over the lowercased password in
-UTF-8. Unsalted, so it hides nothing from anyone holding the source list.
-What it does is keep 122,000 leaked strings out of a public repository,
-out of secret scanners and clone policies, and out of the question of
-whether a licence on someone's compilation reaches the strings. 64 bits
-over ~1.2e5 keys makes a chance match for any one password about 7e-15.
+UTF-8. **Not a secrecy control** (Jarrod, 2026-11-28): the source list is
+public, so anyone can hash it and reverse every key. What it does is keep
+122,000 plaintext leaked credentials out of a public repository, out of
+secret scanners and clone policies, and out of the question of whether a
+licence on someone's compilation reaches the strings. Truncating to 64
+bits can only add false positives, never false negatives: a listed
+password always yields its key, and a collision refuses an unlisted one
+(about 7e-15 per password over ~1.2e5 keys).
 
 **The source, pinned:** SecLists' `Pwdb_top-10000000.txt` at
 `SOURCE_COMMIT`, checked against `SOURCE_SHA256` before a byte is read.
@@ -36,8 +39,10 @@ could never match: of the top million passwords, 0.5% are 15 characters
 or longer.
 
 The header (lines starting `#`) records the source URL, its SHA-256 and
-the filter, so the bytes can be reproduced from the header alone. The
-deployment guide's "The breached-password list" is the operator's page.
+the filter, so the bytes can be reproduced from the header alone. It
+also records how many keys `build` wrote, which the loader compares with
+what it read (`damage`), because nothing else describes this file: the
+SHA-256 is the source's. The deployment guide's "The breached-password list" is the operator's page.
 
 Kept free of app imports, so that `python -m` needs no settings.
 """
@@ -47,10 +52,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import urllib.request
 
 KEY_VERSION = 1
 KEY_HEX_DIGITS = 16
+_KEY = re.compile(f"[0-9a-f]{{{KEY_HEX_DIGITS}}}")
 
 PATH = os.path.join(os.path.dirname(__file__), "data", "breached_passwords.txt")
 
@@ -90,21 +97,21 @@ def read(path: str = PATH) -> tuple[dict[str, str], frozenset[str]]:
     return header, frozenset(keys)
 
 
-def read_header(path: str = PATH) -> tuple[dict[str, str], bool]:
-    """The header, and whether a key follows it, without reading the rest:
-    `/health` asks on every healthcheck. Raises FileNotFoundError."""
-    header: dict[str, str] = {}
-    with open(path, encoding="ascii") as f:
-        for line in f:
-            line = line.rstrip("\n")
-            if not line.startswith("#"):
-                if line:
-                    return header, True
-                continue
-            name, sep, value = line[1:].strip().partition(":")
-            if sep:
-                header[name.strip()] = value.strip()
-    return header, False
+def damage(header: dict[str, str], keys: frozenset[str]) -> str | None:
+    """Why the keys read are not the file `build` wrote, or None.
+
+    The header's `keys` is the count `build` wrote. The source's SHA-256
+    says nothing about this file, so a truncated or half-written copy
+    would otherwise load as a smaller list and read as fine. A cut inside
+    the last line leaves the count equal, so every key must also be
+    `KEY_HEX_DIGITS` lowercase hex digits.
+    """
+    malformed = sum(1 for k in keys if not _KEY.fullmatch(k))
+    if malformed:
+        return f"{malformed} line(s) are not {KEY_HEX_DIGITS}-digit keys"
+    if header.get("keys") != str(len(keys)):
+        return f"the header says {header.get('keys')!r} keys and {len(keys)} were read"
+    return None
 
 
 def build(raw: bytes, expected_sha256: str = SOURCE_SHA256) -> bytes:

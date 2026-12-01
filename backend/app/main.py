@@ -85,8 +85,8 @@ async def _stamp_audit_ip(request: Request, call_next):
 
 logger = logging.getLogger("wingrc.errors")
 
-if (_problem := common_password_list_problem()) is not None:
-    logging.getLogger("wingrc.startup").error("breached-password list %s", _problem)
+# Reads the breached-password list once, at startup; a problem is logged there.
+common_password_list_problem()
 
 UNHANDLED_DETAIL = (
     "Something went wrong on the server and the request may not have completed. "

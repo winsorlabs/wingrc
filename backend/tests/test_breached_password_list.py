@@ -37,7 +37,7 @@ def no_hibp(monkeypatch):
         raise OSError("HIBP unreachable in this test")
 
     monkeypatch.setattr(auth_module.urllib.request, "urlopen", refuse)
-    monkeypatch.setattr(auth_module, "_COMMON_PASSWORDS", None)
+    monkeypatch.setattr(auth_module, "_COMMON_PASSWORDS", {})
     assert get_settings().pwned_passwords_check, "fixture must run with the check on"
     return tries
 
@@ -150,8 +150,71 @@ def test_loading_a_missing_list_logs_an_error(monkeypatch, tmp_path, caplog):
     # already exist; production runs alembic in its own process.
     monkeypatch.setattr(logging.getLogger("app.auth"), "disabled", False)
     with caplog.at_level(logging.ERROR, logger="app.auth"):
-        assert auth_module._load_common_passwords() == frozenset()
+        keys, problem = auth_module._load_common_passwords(str(tmp_path / "absent.txt"))
+    assert keys == frozenset() and problem.startswith("missing:")
     assert any("breached-password list missing" in r.getMessage() for r in caplog.records)
+
+
+# --- a list that is not the file build wrote says so ---------------------
+# The header carries the source's SHA-256, not this file's, so only the key
+# count it records can tell a truncated or half-written copy from the real
+# one. Each case below loaded as a smaller list, read as ok, before.
+
+
+def _bundled_lines() -> list[str]:
+    with open(breached_passwords.PATH, encoding="ascii") as f:
+        return f.read().splitlines(keepends=True)
+
+
+def _damaged(monkeypatch, tmp_path, text: str) -> str:
+    path = _write(tmp_path, text)
+    monkeypatch.setattr(auth_module, "COMMON_PASSWORDS_PATH", path)
+    monkeypatch.setattr(auth_module, "_COMMON_PASSWORDS", {})
+    return path
+
+
+def test_a_truncated_list_is_incomplete(monkeypatch, tmp_path):
+    lines = _bundled_lines()
+    _damaged(monkeypatch, tmp_path, "".join(lines[: len(lines) // 2]))
+    problem = auth_module.common_password_list_problem()
+    assert problem is not None and problem.startswith("incomplete:"), problem
+    assert "122473" in problem, problem
+
+
+def test_a_list_cut_inside_its_last_line_is_incomplete(monkeypatch, tmp_path):
+    """The count still matches: the half key is the tell."""
+    text = "".join(_bundled_lines())
+    _damaged(monkeypatch, tmp_path, text[:-9])
+    problem = auth_module.common_password_list_problem()
+    assert problem is not None and problem.startswith("incomplete:"), problem
+    assert "not 16-digit keys" in problem, problem
+
+
+def test_a_list_with_a_key_added_is_incomplete(monkeypatch, tmp_path):
+    _damaged(monkeypatch, tmp_path, "".join(_bundled_lines()) + "0123456789abcdef\n")
+    problem = auth_module.common_password_list_problem()
+    assert problem is not None and problem.startswith("incomplete:"), problem
+
+
+def test_an_incomplete_list_still_refuses_the_keys_it_holds(monkeypatch, tmp_path, no_hibp):
+    """A key read is a key build wrote, and a wrong refusal is the safe
+    direction: the list says it is weaker, and keeps checking."""
+    lines = _bundled_lines()
+    key = breached_passwords.breached_key(LISTED) + "\n"
+    assert key in lines, "fixture must find LISTED's key in the bundled file"
+    kept = lines[:12] + [key] + lines[12:1000]
+    _damaged(monkeypatch, tmp_path, "".join(kept))
+    assert auth_module.common_password_list_problem().startswith("incomplete:")
+    assert auth_module.check_pwned_password(LISTED) is True
+
+
+def test_an_incomplete_list_logs_an_error(monkeypatch, tmp_path, caplog):
+    lines = _bundled_lines()
+    path = _write(tmp_path, "".join(lines[:-1]))
+    monkeypatch.setattr(logging.getLogger("app.auth"), "disabled", False)
+    with caplog.at_level(logging.ERROR, logger="app.auth"):
+        auth_module._load_common_passwords(path)
+    assert any("breached-password list incomplete" in r.getMessage() for r in caplog.records)
 
 
 # --- through the endpoints -----------------------------------------------
@@ -197,6 +260,24 @@ def test_health_reports_a_missing_list(monkeypatch, tmp_path, db_session):
     finally:
         app.dependency_overrides.clear()
     assert body["breached_password_list"].startswith("missing:"), body
+
+
+@pytest.mark.integration
+def test_health_reports_a_truncated_list(monkeypatch, tmp_path, db_session):
+    from fastapi.testclient import TestClient
+
+    from app.db import get_session
+    from app.main import app
+    from tests.conftest import _app_session
+
+    _damaged(monkeypatch, tmp_path, "".join(_bundled_lines()[:-1]))
+    app.dependency_overrides[get_session] = _app_session(db_session)
+    try:
+        body = TestClient(app).get("/health").json()
+    finally:
+        app.dependency_overrides.clear()
+    assert body["breached_password_list"].startswith("incomplete:"), body
+    assert "breached_password_list" in [w["key"] for w in body["warnings"]], body
 
 
 @pytest.mark.integration
