@@ -650,6 +650,9 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
             elapsed=time.monotonic() - started,
             with_research=bool(pages),
         )
+        # The assembly only read; end its transaction before the result is
+        # recorded, so nothing this session holds outlives the write.
+        session.commit()
         _update(
             job_id,
             status="succeeded",
