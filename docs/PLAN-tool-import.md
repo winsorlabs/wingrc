@@ -588,6 +588,13 @@ nearly every row is invalid.
   - Citation verification in code, and the held-back computation.
   - Shown in the table. Nothing is accepted yet: accepting is still
     choosing the values by hand.
+  - **Started 2026-12-02:** citation verification and the held-back
+    computation, as pure functions (`app/recommendation_check.py`). The
+    rest waits for the generate as a background job (`docs/roadmap.md`,
+    "The with-research generate timed out at 60 s on live"). The
+    roadmap's Tool Import entry says what verification normalises, and
+    that the model's source label is a claim H3 reads, not a verified
+    fact.
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
   - The migration; the apply checks; copying provenance forward on
     re-import.
