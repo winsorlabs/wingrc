@@ -16473,7 +16473,7 @@ printed a value; the record is
 | `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
 | MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (above) | Claude runs, Jarrod's `.env` edit |
 | `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
-| Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: a dry run, then the sudo run | Jarrod |
+| Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: the dry run and the real run, both with sudo | Jarrod |
 | The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
 
 ### Credential material on wl-util-1: one sweep, 2026-12-01 (Jarrod)
@@ -16532,10 +16532,12 @@ durable fix is a convention in the guides, not this cleanup
 | `/home/wladmin/dev/wingrc/.env` | the live secrets | names only | kept: it is the deployment's |
 | `/var/lib/wingrc-snapshots/wingrc/` | live snapshots: database dumps with password hashes, encrypted connector credentials, and objects. No Fernet key (by design) | no (`10001`, 700) | kept: the 14-set rotation |
 | docker volume `wingrc_backend_backups` | per the 2026-09-29 record, `/backups/pre-cutover-20260929T141914Z.dump`: a full database dump from before the RLS cutover | no (contents not read through docker) | **open: Jarrod to decide.** It is the cutover's second way back, as the `.env` copy was, and is superseded by the snapshots |
-| `/var/lib/wingrc-snapshots/{s3a,s3b,wingrc_verify_s3a}/` | bench snapshot sets from 2026-11-23 (the storage-account benches) on the system path; whether they were made from a copy of live data is not known | no (`10001`, 700) | `scripts/bench-cleanup.sh`, sudo (Jarrod) |
-| `/home/claude/bench/s3{a,b,c}/.bench/snapshots/` | the same benches' snapshot directories | no (`10001`, 700) | the same |
-| docker volumes `s3a_minio_data`, `s3b_minio_data`, and two anonymous volumes (`568e42d8…`, `8605198b…`), all 2026-11-23 | bench object stores | no | the same |
-| 15 bench `.env` files under `/home/claude/bench/` | throwaway secrets generated per bench; no live value (compared); no stack or volume of theirs remains except the `s3` ones above | names only | with the bench directories (bench-cleanup) |
+| `/var/lib/wingrc-snapshots/wingrc_verify_s3a/` | a bench snapshot set from 2026-11-23 | no (`10001`, 700) | **removed 2026-12-02** by `scripts/bench-cleanup.sh` (Jarrod, sudo) |
+| `/var/lib/wingrc-snapshots/s3a/` and `s3b/` | the same benches' sets, from projects named `s3a` and `s3b`. Whether they were made from a copy of live data is not known | no (`10001`, 700) | **open, Jarrod (sudo).** This row said bench-cleanup covers them, and it does not: it removes only `wingrc_verify_*`. Since 2026-12-02 it lists them as not handled |
+| `/home/claude/bench/s3a/`, `s3b/` and `s3c/`, each `.bench/snapshots/` | the same benches' snapshot directories | no (`10001`, 700) | **removed 2026-12-02**: handed back by bench-cleanup (Jarrod), then removed by `claude` with the other 271 handed-back entries |
+| docker volumes `s3a_minio_data` and `s3b_minio_data` (0 B each), and two anonymous volumes (`568e42d8…`, 18.5 kB; `8605198b…`, 14.3 kB), all 2026-11-23 | bench object stores | no | **open.** This row said bench-cleanup covers them; it removes no volume. Since 2026-12-02 it lists every unused volume as not handled |
+| three anonymous volumes (`0b33668a…`, `0fea6663…`, `af36bc50…`, about 40 MB each), 2026-12-01 21:27-21:28 | `claude`'s throwaway `postgres:18` containers (`conv_test_pg`) from checking the `--env-file` pattern, removed with `docker rm -f` and no `-v`. An empty test cluster with a throwaway password, no live data | no | **open: not in this table until 2026-12-02.** `claude`'s to remove; the attempt was refused by the session's permission check, so it waits for Jarrod's say |
+| 15 bench `.env` files under `/home/claude/bench/` | throwaway secrets generated per bench; no live value (compared); no stack or volume of theirs remains except the `s3` ones above | names only | with the bench directories |
 | `/home/wladmin/.bash_history` | Postgres credentials for a throwaway test container (`wingrc_test_pg`), not live's (Jarrod's MATCH/nomatch check: nomatch) | by Jarrod | **cleared 2026-12-01** (Jarrod) |
 | `/home/wladmin/.docker/`, `.ssh/`, `.local/`, `.cache/`, `.claude/sessions/` | not known | no (wladmin, 700) | Jarrod to look; `.docker/config.json` is where a registry login would sit |
 | `/root` (history, crontab with the snapshot line) | not known | no | **Jarrod to check `.bash_history`** and report the count of secret-shaped lines |
@@ -16543,6 +16545,63 @@ durable fix is a convention in the guides, not this cleanup
 `/home/wladmin/.claude/file-history/` held two old file versions with a
 password-bearing URL. Neither matches a live value. They are wladmin's
 Claude Code history, readable at 664.
+
+### bench-cleanup's dry run reported what it could see, not what the run would do -- found 2026-12-02 (Jarrod), branch `bench-cleanup-dry-run`
+
+**What happened.** The bench guide told the operator to run
+`scripts/bench-cleanup.sh --dry-run` without sudo, "no sudo needed".
+Jarrod did, as wladmin, and it printed "1 to act on, 0 skipped". He
+approved a one-item cleanup. The sudo run then did 275: it removed 1
+directory and handed back 274 entries. No harm came of it, because what
+it hands back it does not delete. But the dry run had promised one thing
+and the run did another.
+
+**Why.** `/home/claude` is 750, and wladmin is not in the `claude`
+group. So the check that the bench home existed came back false for
+wladmin, and the script skipped the whole bench home without a word.
+The count was true of what the script could see, and was printed as if
+it were what the run would do.
+
+**The same shape as earlier cases, and the worst of them:** a signal
+that reports success without reaching what it claims to report on.
+Earlier cases:
+- `is_populated` reading markers rather than content;
+- the deploy gate matching a nested `status`;
+- the process check that matched itself;
+- a mutation run against code the container never mounted.
+
+This one is the worst because a dry run exists to be trusted before
+acting (Jarrod).
+
+**The fix is in the script, not a note in the guide.**
+- `--dry-run` needs sudo, as the real run does, and refuses without it.
+- Both runs build the whole plan before printing anything. Any path in
+  scope that cannot be read stops the run with `NO PLAN`, naming the
+  path, and exit 3. That covers a directory in scope it cannot stat or
+  list, any `find` error inside the bench home, and an entry it cannot
+  measure. A count it cannot stand behind is not printed.
+- Every run ends by listing what it does not handle: every unused
+  docker volume, and every snapshot-root entry other than `wingrc` and
+  `wingrc_verify_*`. A clean run is then not read as a clean host.
+- **Tests** run unprivileged on Linux (CI's runner, and a
+  `python:3.13-slim` container as uid 1001 on wl-util-1). New cases:
+  - a bench home behind a parent the runner cannot enter, Jarrod's case,
+    for both runs;
+  - an unreadable directory inside the bench home, for both runs;
+  - a snapshot root it cannot list, for both runs;
+  - the dry run refusing without sudo;
+  - the two runs listing the same paths;
+  - the not-handled list.
+
+  15 pass. Against the old script, 8 of them fail. As root, the
+  permission cases skip.
+
+**What else this turned up.** The leftovers table above said
+bench-cleanup covered `/var/lib/wingrc-snapshots/{s3a,s3b}` and four
+volumes. It covered neither, and it is corrected. It also missed three
+anonymous volumes `claude` itself left on 2026-12-01 (`conv_test_pg`,
+removed without `-v`), now listed. That is the leak the bench guide
+already warns about, made again while checking a guide.
 
 ### A deployment that stays on root is told only by /health -- recorded 2026-11-24 (Jarrod's question on #146)
 
