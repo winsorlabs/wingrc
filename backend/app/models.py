@@ -2200,9 +2200,10 @@ class BaselineGenerateJob(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     failed_step: Mapped[str | None] = mapped_column(Text, nullable=True)
     attempts: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
-    started_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
-    )
+    # Who started it, by id: no foreign key, like audit_log.actor, so the
+    # record outlives the account (ADR 0006's delete path). Shown through
+    # auth.resolve_user_identity(), which says when the account is gone.
+    started_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     worker_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     cancel_requested_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

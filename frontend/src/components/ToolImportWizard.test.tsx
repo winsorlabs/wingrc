@@ -7,22 +7,77 @@
 // per-control review table is covered separately below: a missing
 // coverage_basis renders as a flagged dropdown, picking a value and
 // re-checking clears the flag and unblocks Apply.
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { api } from "../api";
-import type { BaselineControlDraft, BaselineImportPreview, ProductDetail, ProductMetaDraft } from "../types";
+import { api, GenerateInProgressError } from "../api";
+import type {
+  BaselineControlDraft,
+  BaselineImportPreview,
+  DocumentIngestResult,
+  GenerateJob,
+  ProductDetail,
+  ProductMetaDraft,
+} from "../types";
 import { ToolImportWizard } from "./ToolImportWizard";
 
-vi.mock("../api", () => ({
-  api: {
-    dryRunBaselineImport: vi.fn(),
-    applyBaselineImport: vi.fn(),
-    ingestBaselineFromDocuments: vi.fn(),
-    previewStructuredBaselineImport: vi.fn(),
-    uploadToolDocument: vi.fn(),
-    getToolDetail: vi.fn(),
-  },
-}));
+vi.mock("../api", () => {
+  class GenerateInProgressError extends Error {
+    jobId: string;
+    constructor(message: string, jobId: string) {
+      super(message);
+      this.jobId = jobId;
+    }
+  }
+  return {
+    GenerateInProgressError,
+    api: {
+      dryRunBaselineImport: vi.fn(),
+      applyBaselineImport: vi.fn(),
+      startBaselineGenerate: vi.fn(),
+      getGenerateJob: vi.fn(),
+      cancelGenerateJob: vi.fn(),
+      retryGenerateJob: vi.fn(),
+      discardGenerateJob: vi.fn(),
+      previewStructuredBaselineImport: vi.fn(),
+      uploadToolDocument: vi.fn(),
+      getToolDetail: vi.fn(),
+    },
+  };
+});
+
+// A generate is a job the worker runs (backend/app/generate_jobs.py).
+function makeJob(overrides: Partial<GenerateJob> = {}): GenerateJob {
+  return {
+    id: "job-1",
+    kind: "documents",
+    product_key: "newtool",
+    product_id: null,
+    status: "queued",
+    step_label: null,
+    steps_done: 0,
+    steps_total: 1,
+    error: null,
+    failed_step: null,
+    attempts: [],
+    input_names: ["crm.pdf"],
+    inputs_kept: true,
+    retryable: false,
+    started_by_name: "Ada Admin",
+    created_at: new Date().toISOString(),
+    queued_at: new Date().toISOString(),
+    started_at: null,
+    finished_at: null,
+    closed_at: null,
+    cancel_requested: false,
+    expires_at: null,
+    result: null,
+    ...overrides,
+  };
+}
+
+function done(result: DocumentIngestResult): GenerateJob {
+  return makeJob({ status: "succeeded", steps_done: 1, result, finished_at: new Date().toISOString() });
+}
 
 afterEach(() => {
   cleanup();
@@ -183,7 +238,7 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
   // untinted, a marker in words, counted once in the banner (PLAN-tool-import
   // 5.8). The scenario is the same; what it shows changed.
   it("asks an unset coverage basis as a question, and clears after picking a value and re-checking", async () => {
-    vi.mocked(api.ingestBaselineFromDocuments).mockResolvedValue({
+    vi.mocked(api.startBaselineGenerate).mockResolvedValue(done({
       yaml: "product:\n  key: newtool\ncontrols:\n  - control: AC.L2-3.1.1\n",
       preview: makePreview({
         problems: ["controls[0].coverage_basis must be explicitly set to one of ..."],
@@ -203,7 +258,7 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
       }),
       product: makeProduct(),
       controls: [makeControlRow()],
-    });
+    }));
 
     render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: /Generate from vendor documents/ }));
@@ -215,7 +270,7 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
 
     fireEvent.click(screen.getByRole("button", { name: /Generate Baseline/ }));
 
-    await waitFor(() => expect(api.ingestBaselineFromDocuments).toHaveBeenCalledWith([doc], "newtool"));
+    await waitFor(() => expect(api.startBaselineGenerate).toHaveBeenCalledWith([doc], "newtool"));
     expect(screen.getByRole("button", { name: /Apply Import/ })).toHaveProperty("disabled", true);
 
     const coverageSelect = screen.getByRole("combobox", { name: "On whose systems for row 0" });
@@ -249,12 +304,12 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
   });
 
   it("blocks Apply while a row is edited but not yet re-checked", async () => {
-    vi.mocked(api.ingestBaselineFromDocuments).mockResolvedValue({
+    vi.mocked(api.startBaselineGenerate).mockResolvedValue(done({
       yaml: "product:\n  key: newtool\ncontrols:\n  - control: AC.L2-3.1.1\n    coverage_basis: customer_system\n",
       preview: makePreview({ product_is_new: true, product_key: "newtool", product_name: "New Tool", control_changes: [] }),
       product: makeProduct(),
       controls: [makeControlRow({ coverage_basis: "customer_system" })],
-    });
+    }));
 
     render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: /Generate from vendor documents/ }));
@@ -263,7 +318,7 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
     fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [doc] } });
     fireEvent.click(screen.getByRole("button", { name: /Generate Baseline/ }));
 
-    await waitFor(() => expect(api.ingestBaselineFromDocuments).toHaveBeenCalled());
+    await waitFor(() => expect(api.startBaselineGenerate).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: /Apply Import/ })).toHaveProperty("disabled", false);
 
     // Editing a field after the last successful check must re-block Apply
@@ -275,13 +330,13 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
     expect(screen.getByRole("button", { name: /Apply Import/ })).toHaveProperty("disabled", true);
   });
 
-  it("attaches the original source documents as ProductDocuments after apply", async () => {
-    vi.mocked(api.ingestBaselineFromDocuments).mockResolvedValue({
+  it("applies naming the generate, which attaches its documents on the server", async () => {
+    vi.mocked(api.startBaselineGenerate).mockResolvedValue(done({
       yaml: "product:\n  key: newtool\ncontrols: []\n",
       preview: makePreview({ product_is_new: true, product_key: "newtool", control_changes: [] }),
       product: makeProduct(),
       controls: [],
-    });
+    }));
     vi.mocked(api.applyBaselineImport).mockResolvedValue({
       product_id: "p-new",
       product_key: "newtool",
@@ -299,13 +354,88 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
     fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [doc] } });
     fireEvent.click(screen.getByRole("button", { name: /Generate Baseline/ }));
 
-    await waitFor(() => expect(api.ingestBaselineFromDocuments).toHaveBeenCalled());
+    await waitFor(() => expect(api.startBaselineGenerate).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: /Apply Import/ }));
 
-    await waitFor(() => expect(api.applyBaselineImport).toHaveBeenCalled());
-    await waitFor(() =>
-      expect(api.uploadToolDocument).toHaveBeenCalledWith("p-new", doc, { title: "crm.pdf", kind: "other" })
+    await waitFor(() => expect(api.applyBaselineImport).toHaveBeenCalledWith(expect.any(File), "job-1"));
+    expect(api.uploadToolDocument).not.toHaveBeenCalled();
+  });
+
+  function startGenerate() {
+    render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /Generate from vendor documents/ }));
+    fireEvent.change(screen.getByLabelText(/Product key/), { target: { value: "newtool" } });
+    const doc = new File(["fake pdf"], "crm.pdf", { type: "application/pdf" });
+    fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [doc] } });
+    fireEvent.click(screen.getByRole("button", { name: /Generate Baseline/ }));
+  }
+
+  it("shows a queued generate, polls it, and opens its result when it succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.startBaselineGenerate).mockResolvedValue(makeJob());
+      vi.mocked(api.getGenerateJob)
+        .mockResolvedValueOnce(
+          makeJob({ status: "running", step_label: "Reading the documents", started_at: new Date().toISOString() })
+        )
+        .mockResolvedValueOnce(
+          done({
+            yaml: "product:\n  key: newtool\ncontrols: []\n",
+            preview: makePreview({ product_is_new: true, product_key: "newtool", control_changes: [] }),
+            product: makeProduct(),
+            controls: [],
+          })
+        );
+      startGenerate();
+      expect(await screen.findByText(/waiting for the worker/)).toBeTruthy();
+      expect(screen.getByText(/You can close this window/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Generate Baseline/ })).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(await screen.findByText(/Reading the documents: model call 1 of 1/)).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(await screen.findByRole("button", { name: /Apply Import/ })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says where a generate failed and offers Retry", async () => {
+    vi.mocked(api.startBaselineGenerate).mockResolvedValue(
+      makeJob({
+        status: "failed",
+        failed_step: "Reading the documents",
+        error: "Anthropic returned HTTP 529 (after one retry): Overloaded",
+        retryable: true,
+        finished_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 3 * 86400000).toISOString(),
+      })
     );
+    vi.mocked(api.retryGenerateJob).mockResolvedValue(makeJob());
+    startGenerate();
+    expect(await screen.findByText(/Failed at "Reading the documents": Anthropic returned HTTP 529/)).toBeTruthy();
+    expect(screen.getByText(/kept until .* for Retry/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.retryGenerateJob).toHaveBeenCalledWith("job-1"));
+    expect(await screen.findByText(/waiting for the worker/)).toBeTruthy();
+  });
+
+  it("refuses a second generate for the tool and offers to open the first", async () => {
+    vi.mocked(api.startBaselineGenerate).mockRejectedValue(
+      new GenerateInProgressError("A generate for newtool is already running, started by Ada Admin.", "job-9")
+    );
+    vi.mocked(api.getGenerateJob).mockResolvedValue(
+      makeJob({ id: "job-9", status: "running", step_label: "Web page 2 of 6", steps_done: 2, steps_total: 7 })
+    );
+    startGenerate();
+    expect(await screen.findByText(/already running, started by Ada Admin/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open that generate" }));
+    expect(await screen.findByText(/Web page 2 of 6: model call 3 of 7/)).toBeTruthy();
   });
 });
 
@@ -388,7 +518,7 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
   });
 
   it("shows a disclaim flag as advisory (amber), distinct from a red needs-decision flag, and never blocks Apply", async () => {
-    vi.mocked(api.ingestBaselineFromDocuments).mockResolvedValue({
+    vi.mocked(api.startBaselineGenerate).mockResolvedValue(done({
       yaml: "product:\n  key: newtool\ncontrols:\n  - control: AC.L2-3.1.1\n    classification: shared\n    coverage_basis: customer_system\n",
       preview: makePreview({
         product_is_new: true,
@@ -410,7 +540,7 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
           note: "Kaseya explicitly states it does not implement or enforce this control.",
         }),
       ],
-    });
+    }));
 
     render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: /Generate from vendor documents/ }));
@@ -419,7 +549,7 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
     fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [doc] } });
     fireEvent.click(screen.getByRole("button", { name: /Generate Baseline/ }));
 
-    await waitFor(() => expect(api.ingestBaselineFromDocuments).toHaveBeenCalled());
+    await waitFor(() => expect(api.startBaselineGenerate).toHaveBeenCalled());
 
     const clsSelect = screen.getByRole("combobox", { name: "Who is responsible for row 0" });
     expect(clsSelect.className).toContain("field-disclaim-flag");
@@ -432,14 +562,14 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
 });
 
 async function generate(preview: BaselineImportPreview, product = makeProduct(), controls = [makeControlRow()]) {
-  vi.mocked(api.ingestBaselineFromDocuments).mockResolvedValue({ yaml: "product: {}\n", preview, product, controls });
+  vi.mocked(api.startBaselineGenerate).mockResolvedValue(done({ yaml: "product: {}\n", preview, product, controls }));
   render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: /Generate from vendor documents/ }));
   fireEvent.change(screen.getByLabelText(/Product key/), { target: { value: product.key } });
   const doc = new File(["fake pdf"], "crm.pdf", { type: "application/pdf" });
   fireEvent.change(document.querySelector("input[type=file]")!, { target: { files: [doc] } });
   fireEvent.click(screen.getByRole("button", { name: /Generate Baseline/ }));
-  await waitFor(() => expect(api.ingestBaselineFromDocuments).toHaveBeenCalled());
+  await waitFor(() => expect(api.startBaselineGenerate).toHaveBeenCalled());
 }
 
 describe("ToolImportWizard — T.1: a row a person can read", () => {

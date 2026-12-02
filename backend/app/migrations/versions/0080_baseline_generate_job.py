@@ -53,12 +53,8 @@ def upgrade() -> None:
         sa.Column("error", sa.Text(), nullable=True),
         sa.Column("failed_step", sa.Text(), nullable=True),
         sa.Column("attempts", postgresql.JSONB(), nullable=False, server_default="[]"),
-        sa.Column(
-            "started_by",
-            postgresql.UUID(as_uuid=True),
-            sa.ForeignKey("user.id", ondelete="SET NULL"),
-            nullable=True,
-        ),
+        # No foreign key, like audit_log.actor: the record outlives the account.
+        sa.Column("started_by", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("worker_id", sa.String(200), nullable=True),
         sa.Column("cancel_requested_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(

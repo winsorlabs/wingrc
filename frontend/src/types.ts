@@ -1118,6 +1118,52 @@ export interface DocumentIngestResult {
   research?: ResearchCost | null;
 }
 
+// A baseline generate the worker runs (backend/app/generate_jobs.py). The
+// screen polls it; `result` is present once it has succeeded.
+export type GenerateJobStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "applied"
+  | "discarded"
+  | "replaced"
+  | "expired";
+
+export interface GenerateJobAttempt {
+  started_at: string | null;
+  finished_at: string | null;
+  error: string | null;
+  failed_step: string | null;
+}
+
+export interface GenerateJob {
+  id: string;
+  kind: "documents" | "documents_with_research";
+  product_key: string;
+  product_id: string | null;
+  status: GenerateJobStatus;
+  step_label: string | null;
+  steps_done: number;
+  steps_total: number;
+  error: string | null;
+  failed_step: string | null;
+  attempts: GenerateJobAttempt[];
+  input_names: string[];
+  inputs_kept: boolean;
+  retryable: boolean;
+  started_by_name: string | null;
+  created_at: string;
+  queued_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  closed_at: string | null;
+  cancel_requested: boolean;
+  expires_at: string | null;
+  result: DocumentIngestResult | null;
+}
+
 export interface UrlSuggestion {
   url: string;
   rationale: string;

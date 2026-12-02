@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import type { ProductLibraryItem } from "../types";
+import { isOpen, kindLabel } from "../lib/generateJob";
+import type { GenerateJob, ProductLibraryItem } from "../types";
+import { GenerateJobPanel, POLL_MS } from "./GenerateJobPanel";
 import { ToolDetailPanel } from "./ToolDetailPanel";
 import { ToolImportWizard } from "./ToolImportWizard";
 
@@ -16,6 +18,30 @@ export function ToolsLibraryPanel() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
+  // Baseline generates a person may still act on (backend/app/
+  // generate_jobs.py): running, ready to review, or failed. Opening one
+  // opens the wizard on it, so a generate survives its window closing.
+  const [jobs, setJobs] = useState<GenerateJob[]>([]);
+  const [jobsError, setJobsError] = useState<string | null>(null);
+  const [openJob, setOpenJob] = useState<GenerateJob | null>(null);
+
+  function loadJobs() {
+    api
+      .listGenerateJobs()
+      .then((j) => {
+        setJobs(j);
+        setJobsError(null);
+      })
+      .catch((e: Error) => setJobsError(e.message));
+  }
+
+  useEffect(loadJobs, []);
+  const anyOpen = jobs.some(isOpen);
+  useEffect(() => {
+    if (!anyOpen || showImport || openJob) return;
+    const t = window.setInterval(loadJobs, POLL_MS);
+    return () => window.clearInterval(t);
+  }, [anyOpen, showImport, openJob]);
 
   function load() {
     setLoading(true);
@@ -48,6 +74,28 @@ export function ToolsLibraryPanel() {
         <span className="products-panel-title">Product Baseline Library</span>
         <button className="btn-primary btn-sm" onClick={() => setShowImport(true)}>Import baseline</button>
       </div>
+
+      {jobsError && <div className="form-error">Could not list generates: {jobsError}</div>}
+      {jobs.length > 0 && (
+        <section className="generate-jobs" aria-label="Generates">
+          <h3 className="generate-jobs-title">Generates</h3>
+          {jobs.map((j) => (
+            <div key={j.id} className="generate-jobs-row">
+              <div className="generate-jobs-head">
+                <strong>{j.product_key}</strong> <span className="field-hint">{kindLabel(j)}</span>
+                <button className="btn-ghost btn-sm" onClick={() => setOpenJob(j)}>
+                  {j.status === "succeeded" ? "Review" : "Open"}
+                </button>
+              </div>
+              <GenerateJobPanel
+                job={j}
+                compact
+                onChange={(next) => setJobs((prev) => prev.map((p) => (p.id === next.id ? next : p)))}
+              />
+            </div>
+          ))}
+        </section>
+      )}
 
       {loading ? (
         <div className="loading">Loading library…</div>
@@ -94,10 +142,32 @@ export function ToolsLibraryPanel() {
 
       {showImport && (
         <ToolImportWizard
-          onClose={() => setShowImport(false)}
+          onClose={() => {
+            setShowImport(false);
+            loadJobs();
+          }}
           onApplied={() => {
             setShowImport(false);
             load();
+            loadJobs();
+          }}
+        />
+      )}
+
+      {openJob && (
+        <ToolImportWizard
+          jobId={openJob.id}
+          editProductId={
+            openJob.kind === "documents_with_research" && openJob.product_id ? openJob.product_id : undefined
+          }
+          onClose={() => {
+            setOpenJob(null);
+            loadJobs();
+          }}
+          onApplied={() => {
+            setOpenJob(null);
+            load();
+            loadJobs();
           }}
         />
       )}

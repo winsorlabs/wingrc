@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, GenerateInProgressError } from "../api";
 import {
   CLASSIFICATION_LABELS,
   CLASSIFICATIONS,
@@ -19,13 +19,17 @@ import {
   PRODUCT_FIELDS,
   rowIsWrong,
 } from "../lib/baselineReview";
+import { isOpen } from "../lib/generateJob";
+import { GenerateJobPanel, useGenerateJobPolling } from "./GenerateJobPanel";
 import { ChangeDiff, ProblemsBanner, ReviewLegend } from "./ToolImportReview";
 import type {
   BaselineControlDraft,
   BaselineEvidenceDraft,
   BaselineImportPreview,
   BaselineImportResult,
+  DocumentIngestResult,
   FetchUrlResult,
+  GenerateJob,
   ProductDetail,
   ProductMetaDraft,
   ResearchCost,
@@ -58,10 +62,17 @@ import type {
 // once applied (multi-control batch grouping isn't recoverable from the
 // read model and doesn't survive a round trip through this screen -- a
 // cosmetic loss only, see docs/roadmap.md).
+//
+// A generate runs as a job the worker runs (backend/app/generate_jobs.py,
+// 2026-12-02): starting one returns at once, this screen polls it and
+// shows its step, and the result opens here when it is ready. `jobId`
+// opens an existing generate (Library > Tools lists the open ones), so the
+// window can be closed while one runs.
 interface Props {
   onClose: () => void;
   onApplied: () => void;
   editProductId?: string;
+  jobId?: string;
 }
 
 type Mode = "yaml" | "documents";
@@ -117,13 +128,19 @@ function productDetailToDraft(
   };
 }
 
-export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
-  const [mode, setMode] = useState<Mode>(editProductId ? "documents" : "yaml");
+export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: Props) {
+  const [mode, setMode] = useState<Mode>(editProductId || jobId ? "documents" : "yaml");
   // True until the edit entry point's initial load+validate completes --
   // avoids flashing the "Upload YAML / Generate from vendor documents"
   // chooser screen (or its footer buttons) before `preview`/`draft` are
   // populated.
-  const [editLoading, setEditLoading] = useState(!!editProductId);
+  const [editLoading, setEditLoading] = useState(!!editProductId || !!jobId);
+
+  // The generate this screen is following, if any, and the one whose
+  // result is loaded into the draft (Apply names it, which closes it).
+  const [job, setJob] = useState<GenerateJob | null>(null);
+  const [draftJobId, setDraftJobId] = useState<string | null>(null);
+  const [inProgressJobId, setInProgressJobId] = useState<string | null>(null);
 
   // YAML-upload mode
   const [file, setFile] = useState<File | null>(null);
@@ -200,8 +217,43 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
     setListText(next);
   }
 
+  function loadResult(result: DocumentIngestResult, fromJob: GenerateJob) {
+    setDraft({ product: result.product, controls: result.controls });
+    seedListText(result.product, result.controls);
+    setLatestYaml(result.yaml);
+    setPreview(result.preview);
+    setResearchCost(result.research ?? null);
+    setDirty(false);
+    setShowResearch(false);
+    setDraftJobId(fromJob.id);
+  }
+
+  function followJob(next: GenerateJob) {
+    setJob(next);
+    if (next.status === "succeeded" && next.result && draftJobId !== next.id) {
+      loadResult(next.result, next);
+    }
+    if (next.status === "discarded" || next.status === "cancelled") {
+      setDraftJobId(null);
+    }
+  }
+
+  useGenerateJobPolling(job, followJob, setError);
+
   useEffect(() => {
-    if (!editProductId) return;
+    if (!jobId) return;
+    setEditLoading(true);
+    api
+      .getGenerateJob(jobId)
+      .then(followJob)
+      .catch((e) => setError(e instanceof Error ? e.message : "Could not open the generate"))
+      .finally(() => setEditLoading(false));
+    // Runs once per mount for a given job.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!editProductId || jobId) return;
     setEditLoading(true);
     setError(null);
     api
@@ -260,19 +312,31 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
     }
   }
 
+  function startFailed(e: unknown, fallback: string) {
+    setError(e instanceof Error ? e.message : fallback);
+    setInProgressJobId(e instanceof GenerateInProgressError ? e.jobId : null);
+  }
+
+  async function openInProgress() {
+    if (!inProgressJobId) return;
+    setError(null);
+    try {
+      followJob(await api.getGenerateJob(inProgressJobId));
+      setInProgressJobId(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not open the generate");
+    }
+  }
+
   async function handleGenerate() {
     if (ingestFiles.length === 0 || !productKey.trim()) return;
     setIngesting(true);
     setError(null);
+    setInProgressJobId(null);
     try {
-      const result = await api.ingestBaselineFromDocuments(ingestFiles, productKey.trim());
-      setDraft({ product: result.product, controls: result.controls });
-      seedListText(result.product, result.controls);
-      setLatestYaml(result.yaml);
-      setPreview(result.preview);
-      setDirty(false);
+      followJob(await api.startBaselineGenerate(ingestFiles, productKey.trim()));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Generation failed");
+      startFailed(e, "Could not start the generate");
     } finally {
       setIngesting(false);
     }
@@ -328,17 +392,12 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
     if (!editProductId || researchFiles.length === 0 || fetchedDocumentIds.length === 0) return;
     setResearching(true);
     setError(null);
+    setInProgressJobId(null);
     try {
-      const result = await api.ingestBaselineWithResearch(editProductId, researchFiles, fetchedDocumentIds);
-      setDraft({ product: result.product, controls: result.controls });
-      seedListText(result.product, result.controls);
-      setLatestYaml(result.yaml);
-      setPreview(result.preview);
-      setResearchCost(result.research ?? null);
-      setDirty(false);
+      followJob(await api.startBaselineGenerateWithResearch(editProductId, researchFiles, fetchedDocumentIds));
       setShowResearch(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Research-enabled generation failed");
+      startFailed(e, "Could not start the generate");
     } finally {
       setResearching(false);
     }
@@ -368,17 +427,12 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
     setApplying(true);
     setError(null);
     try {
-      const result = await api.applyBaselineImport(submitFile);
-      // Attach the original source documents as real ProductDocument rows
-      // now that a real product_id exists -- reuses the document-upload
-      // machinery as-is, no new storage-handling code for this path. Not
-      // relevant when editing an existing product -- there's no new
-      // vendor file uploaded in an edit session.
-      if (mode === "documents" && !editProductId) {
-        for (const f of ingestFiles) {
-          await api.uploadToolDocument(result.product_id, f, { title: f.name, kind: "other" });
-        }
-      }
+      // Naming the generate closes it; the server attaches a documents
+      // generate's files to the tool, as this screen used to upload them.
+      const result = await api.applyBaselineImport(
+        submitFile,
+        mode === "documents" && draftJobId ? draftJobId : undefined
+      );
       setApplied(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Apply failed");
@@ -528,7 +582,11 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
   }
 
   const hasProblems = !!preview && preview.problems.length > 0;
-  const canGenerate = mode === "documents" && ingestFiles.length > 0 && !!productKey.trim() && !ingesting;
+  // A generate still open or failed holds this screen: its panel says what
+  // to do (wait, cancel, retry, discard), and no second one is offered.
+  const jobBlocks = !!job && (isOpen(job) || job.status === "failed");
+  const canGenerate =
+    mode === "documents" && ingestFiles.length > 0 && !!productKey.trim() && !ingesting && !jobBlocks;
   // Problems with no specific row (e.g. a missing product field) --
   // documents mode shows these separately since the table only ever
   // covers control rows.
@@ -544,6 +602,14 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
 
         <div className="wizard-body">
           {error && <div className="form-error">{error}</div>}
+          {inProgressJobId && (
+            <button className="btn-ghost btn-sm" onClick={openInProgress} style={{ marginBottom: "0.6rem" }}>
+              Open that generate
+            </button>
+          )}
+          {job && job.status !== "succeeded" && !applied && (
+            <GenerateJobPanel job={job} onChange={followJob} />
+          )}
 
           {applied ? (
             <div className="wizard-complete-msg">
@@ -570,7 +636,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
             </div>
           ) : editLoading ? (
             <div className="loading">Loading current mapping…</div>
-          ) : !preview ? (
+          ) : !preview && jobBlocks ? null : !preview ? (
             <>
               <div style={{ marginBottom: "0.75rem" }}>
                 <button
@@ -1088,9 +1154,11 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
                     <button
                       className="btn-primary btn-sm"
                       onClick={handleGenerateWithResearch}
-                      disabled={researching || researchFiles.length === 0 || fetchedDocumentIds.length === 0}
+                      disabled={
+                        researching || jobBlocks || researchFiles.length === 0 || fetchedDocumentIds.length === 0
+                      }
                     >
-                      {researching ? "Generating…" : "Re-generate mapping with research"}
+                      {researching ? "Starting…" : "Re-generate mapping with research"}
                     </button>
                   </div>
                 </fieldset>
@@ -1171,7 +1239,9 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
           <div style={{ flex: 1 }} />
           {applied ? (
             <button className="btn-primary" onClick={onApplied}>Done</button>
-          ) : editLoading ? null : !preview ? (
+          ) : editLoading ? null : !preview && jobBlocks ? (
+            <button className="btn-ghost" onClick={onClose}>Close</button>
+          ) : !preview ? (
             <>
               <button className="btn-ghost" onClick={onClose}>Cancel</button>
               {mode === "yaml" ? (
@@ -1180,7 +1250,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId }: Props) {
                 </button>
               ) : (
                 <button className="btn-primary" onClick={handleGenerate} disabled={!canGenerate}>
-                  {ingesting ? "Generating…" : "Generate Baseline"}
+                  {ingesting ? "Starting…" : "Generate Baseline"}
                 </button>
               )}
             </>
