@@ -465,6 +465,21 @@ doesn't run `worker` at all (host cron against `wingrc jobs-run-due`
 instead — see `cli.py`), there's nothing to rebuild here and this note
 doesn't apply.
 
+**The worker also runs baseline generates (since 2026-12-02,
+`backend/app/generate_jobs.py`).** Generating a tool's baseline from
+vendor documents queues a job; the worker checks for one every 2 seconds
+and makes the model calls. Without a worker, a generate stays queued and
+fails after an hour, saying the worker may not be running; `jobs-run-due`
+from host cron also runs queued generates, one after another, each to its
+end. Recreating the worker ends a generate it is running: the job is
+recorded `failed`, naming the step, and its starter can Retry it, which
+resumes after the last model call that finished. `deploy.sh` lists any
+open generate as a `WARNING: generate:` line before it recreates the
+worker (`wingrc generate-jobs-open`, read-only); it does not wait for one.
+A generate's uploaded documents are stored in the bucket while it needs
+them, so they are in any snapshot taken meanwhile; the module's docstring
+says how long each kind of job keeps them (at most 7 days).
+
 Confirm exactly which migrations ran from the logs, by revision id,
 rather than trusting "migrations applied" as a summary:
 
