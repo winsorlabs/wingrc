@@ -16,6 +16,7 @@ vi.mock("../api", () => ({
   api: {
     listIntegrations: vi.fn(),
     listToolsLibrary: vi.fn(),
+    listGenerateJobs: vi.fn(() => Promise.resolve([])),
     listUserDirectory: vi.fn(),
     listScheduledJobs: vi.fn(),
     getOrgs: vi.fn(),

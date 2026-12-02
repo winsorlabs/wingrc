@@ -14,6 +14,8 @@ import { ToolsLibraryPanel } from "./ToolsLibraryPanel";
 vi.mock("../api", () => ({
   api: {
     listToolsLibrary: vi.fn(),
+    listGenerateJobs: vi.fn(() => Promise.resolve([])),
+    retryGenerateJob: vi.fn(),
     getToolDetail: vi.fn(),
     getToolFootprint: vi.fn(),
     publishTool: vi.fn(),
@@ -106,6 +108,45 @@ describe("ToolsLibraryPanel — list", () => {
     expect(screen.getByText("Heimdal")).toBeTruthy();
     expect(screen.getByText("Published")).toBeTruthy();
     expect(screen.getByText("Unpublished")).toBeTruthy();
+  });
+
+  it("lists a failed generate with where it failed, and offers Retry", async () => {
+    vi.mocked(api.listToolsLibrary).mockResolvedValue([]);
+    vi.mocked(api.listGenerateJobs).mockResolvedValue([
+      {
+        id: "job-1",
+        kind: "documents_with_research",
+        product_key: "rocketcyber",
+        product_id: "p1",
+        status: "failed",
+        step_label: null,
+        steps_done: 3,
+        steps_total: 7,
+        error: "The worker was stopped during \"Web page 3 of 6\" (a deploy or a restart stops it)",
+        failed_step: "Web page 3 of 6",
+        attempts: [],
+        input_names: ["crm.pdf"],
+        inputs_kept: true,
+        retryable: true,
+        started_by_name: "Ada Admin",
+        created_at: "2026-12-02T12:00:00Z",
+        queued_at: "2026-12-02T12:00:00Z",
+        started_at: "2026-12-02T12:00:01Z",
+        finished_at: "2026-12-02T12:04:00Z",
+        closed_at: null,
+        cancel_requested: false,
+        expires_at: "2026-12-05T12:04:00Z",
+        result: null,
+      },
+    ]);
+
+    render(<ToolsLibraryPanel />);
+
+    expect(await screen.findByText("Generates")).toBeTruthy();
+    expect(screen.getByText("rocketcyber")).toBeTruthy();
+    expect(screen.getByText(/Failed at "Web page 3 of 6": The worker was stopped/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
   });
 });
 
