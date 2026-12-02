@@ -754,6 +754,17 @@ def _tls_expiry_check(session: Session) -> dict:
     return tls_expiry.check_now(get_settings())
 
 
+def _baseline_generate_expire(session: Session) -> dict:
+    """The lifetimes of a generate's stored inputs and unapplied result
+    (generate_jobs.py's module docstring): a queued job no worker took in
+    an hour fails, a failed job's inputs go after 3 days and an unapplied
+    result after 7, and a closed job whose inputs failed to delete is
+    tried again. Hourly, so each limit is kept to within an hour."""
+    from . import generate_jobs
+
+    return generate_jobs.expire(session)
+
+
 JOB_REGISTRY: dict[str, JobSpec] = {
     spec.name: spec
     for spec in (
@@ -816,6 +827,11 @@ JOB_REGISTRY: dict[str, JobSpec] = {
             # same morning; tls_expiry.STALE_AFTER is measured against it.
             interval=timedelta(hours=6),
             run=_tls_expiry_check,
+        ),
+        JobSpec(
+            name="baseline_generate_expire",
+            interval=timedelta(hours=1),
+            run=_baseline_generate_expire,
         ),
     )
 }

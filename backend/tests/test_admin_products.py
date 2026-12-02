@@ -37,6 +37,7 @@ from app.models import (
 )
 from app.storage import StorageClient, get_storage_client
 from tests.conftest import _app_session, _authed, _grant, _make_fake_user
+from tests.generate_job_support import generate
 
 pytestmark = pytest.mark.integration
 
@@ -1160,7 +1161,7 @@ class _StubIngestProvider(AIProvider):
     def __init__(self, response: str) -> None:
         self._response = response
 
-    def complete(self, system, user, *, max_tokens=8192):
+    def complete(self, system, user, *, max_tokens=8192, **_kw):
         return self._response
 
     @property
@@ -1271,8 +1272,8 @@ def test_ingest_from_documents_requires_ai_provider_configured(admin_client, db_
     """
     _seed_framework_and_control(db_session)
     with patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "ingested-tool-noai"},
         )
@@ -1289,8 +1290,8 @@ def test_ingest_from_documents_returns_yaml_and_preview_needing_coverage_basis(
         patch("app.routers.admin_products.get_ai_provider", return_value=stub),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "ingested-tool"},
         )
@@ -1332,8 +1333,8 @@ def test_ingest_from_documents_apply_lands_unpublished_invisible_with_provenance
         patch("app.routers.admin_products.get_ai_provider", return_value=stub),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "ingested-tool-2"},
         )
@@ -1392,8 +1393,8 @@ def test_ai_provenance_survives_a_later_hand_authored_reimport(admin_client, db_
         patch("app.routers.admin_products.get_ai_provider", return_value=stub),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "ingested-tool-provenance"},
         )
@@ -1454,8 +1455,8 @@ def test_ingest_from_documents_reimport_warns_on_affected_orgs(
         patch("app.routers.admin_products.get_ai_provider", return_value=stub),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "ingested-tool-affected"},
         )
@@ -1488,8 +1489,8 @@ def test_ingest_from_documents_reimport_warns_on_affected_orgs(
         patch("app.routers.admin_products.get_ai_provider", return_value=stub),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r2 = admin_client.post(
-            "/admin/products/import/from-documents",
+        r2 = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm-v2.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "ingested-tool-affected"},
         )
@@ -1501,8 +1502,8 @@ def test_ingest_from_documents_reimport_warns_on_affected_orgs(
 
 def test_ingest_from_documents_rejects_too_many_files(admin_client, db_session):
     _seed_framework_and_control(db_session)
-    r = admin_client.post(
-        "/admin/products/import/from-documents",
+    r = generate(
+        admin_client, db_session, "/admin/products/import/from-documents",
         files=[
             ("files", ("a.pdf", _fake_pdf_bytes(), "application/pdf")),
             ("files", ("b.pdf", _fake_pdf_bytes(), "application/pdf")),
@@ -1515,8 +1516,8 @@ def test_ingest_from_documents_rejects_too_many_files(admin_client, db_session):
 
 def test_ingest_from_documents_rejects_bad_extension(admin_client, db_session):
     _seed_framework_and_control(db_session)
-    r = admin_client.post(
-        "/admin/products/import/from-documents",
+    r = generate(
+        admin_client, db_session, "/admin/products/import/from-documents",
         files={"files": ("matrix.csv", b"a,b,c", "text/csv")},
         data={"product_key": "bad-ext"},
     )
@@ -1611,7 +1612,7 @@ class _AssertNeverCalledProvider(AIProvider):
     this section should be rejected during extraction, before any
     completion call, so reaching .complete() at all is itself the bug."""
 
-    def complete(self, system, user, *, max_tokens=8192):
+    def complete(self, system, user, *, max_tokens=8192, **_kw):
         raise AssertionError("AI provider must not be called for a document that fails extraction")
 
 
@@ -1621,8 +1622,8 @@ def test_ingest_from_documents_truncated_pdf_returns_422_not_500(admin_client, d
         "app.routers.admin_products.get_ai_provider",
         return_value=_AssertNeverCalledProvider(),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _truncated_pdf_bytes(), "application/pdf")},
             data={"product_key": "truncated-test"},
         )
@@ -1637,8 +1638,8 @@ def test_ingest_from_documents_password_protected_pdf_returns_422(admin_client, 
         "app.routers.admin_products.get_ai_provider",
         return_value=_AssertNeverCalledProvider(),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _encrypted_pdf_bytes(), "application/pdf")},
             data={"product_key": "encrypted-test"},
         )
@@ -1653,8 +1654,8 @@ def test_ingest_from_documents_scanned_pdf_with_no_text_returns_422(admin_client
         "app.routers.admin_products.get_ai_provider",
         return_value=_AssertNeverCalledProvider(),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _blank_pdf_bytes(), "application/pdf")},
             data={"product_key": "scanned-test"},
         )
@@ -1669,8 +1670,8 @@ def test_ingest_from_documents_legacy_doc_as_docx_returns_422(admin_client, db_s
         "app.routers.admin_products.get_ai_provider",
         return_value=_AssertNeverCalledProvider(),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={
                 "files": (
                     "crm.docx",
@@ -1693,8 +1694,8 @@ def test_ingest_from_documents_names_which_of_two_files_failed(admin_client, db_
         "app.routers.admin_products.get_ai_provider",
         return_value=_AssertNeverCalledProvider(),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files=[
                 (
                     "files",
@@ -1722,8 +1723,8 @@ def test_ingest_from_documents_two_valid_documents_still_works(admin_client, db_
     seed = _seed_framework_and_control(db_session)
     stub = _StubIngestProvider(_stub_ingest_response(seed["ctrl"].control_id))
     with patch("app.routers.admin_products.get_ai_provider", return_value=stub):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files=[
                 (
                     "files",
@@ -1763,8 +1764,8 @@ def test_ingest_from_documents_rejects_invalid_key_shape_before_ai_call(admin_cl
         "app.routers.admin_products.get_ai_provider",
         return_value=_AssertNeverCalledProvider(),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "datto rmm"},
         )
@@ -1779,8 +1780,8 @@ def test_ingest_from_documents_normalizes_key_case(admin_client, db_session):
         patch("app.routers.admin_products.get_ai_provider", return_value=stub),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
-            "/admin/products/import/from-documents",
+        r = generate(
+            admin_client, db_session, "/admin/products/import/from-documents",
             files={"files": ("crm.pdf", _fake_pdf_bytes(), "application/pdf")},
             data={"product_key": "DattoRMM"},
         )

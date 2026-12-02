@@ -26,10 +26,14 @@ class AnthropicProvider(AIProvider):
         self._api_key = api_key
         self._model = model
 
-    def complete(self, system: str, user: str, *, max_tokens: int = 8192) -> str:
+    def complete(
+        self, system: str, user: str, *, max_tokens: int = 8192, timeout: float | None = None
+    ) -> str:
         settings = AISettings(provider="anthropic", model=self._model, api_key=self._api_key)
         try:
-            return run_completion(settings, system, user, max_tokens)
+            if timeout is None:
+                return run_completion(settings, system, user, max_tokens)
+            return run_completion(settings, system, user, max_tokens, timeout=timeout)
         except AIConnectionError as e:
             # Normalized to RuntimeError -- importers/document.py's
             # existing `except RuntimeError` -> DocumentIngestError

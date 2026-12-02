@@ -45,9 +45,8 @@ import mimetypes
 import os
 import shutil
 import tempfile
-import time
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import yaml as _yaml
@@ -57,28 +56,28 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from .. import generate_jobs
 from ..ai import get_ai_provider
+from ..ai.none_ import NOT_CONFIGURED_MESSAGE, NullProvider
 from ..audit import log_event
 from ..auth import CurrentUser, actor_type_for, require_role
-from ..baseline import to_yaml_dict
 from ..baseline_import import apply_import as _apply_baseline_import
 from ..baseline_import import build_preview, parse_yaml, validate
 from ..crypto import CredentialCipherError
 from ..db import end_transaction, get_session
-from ..importers.document import DocumentIngestError, ingest_document
+from ..importers.document import DocumentIngestError, read_documents
 from ..importers.research import (
     MAX_PAGE_CHARS,
     MAX_PAGES_PER_RUN,
     MAX_TOTAL_WEB_CHARS,
     MIN_PAGE_CHARS,
     ResearchIngestError,
-    ingest_web_page,
-    merge_research,
     suggest_documentation_urls,
 )
 from ..models import (
     BaselineControl,
     BaselineEvidenceSpec,
+    BaselineGenerateJob,
     Control,
     Framework,
     Product,
@@ -462,6 +461,214 @@ def list_products(session: Session = Depends(get_session)) -> list[ProductLibrar
     ]
 
 
+# ---------------------------------------------------------------------------
+# Baseline generates as jobs (generate_jobs.py, 2026-12-02). Declared before
+# GET /{product_id}, which would otherwise read "generate-jobs" as an id.
+# ---------------------------------------------------------------------------
+
+
+class GenerateJobOut(BaseModel):
+    id: uuid.UUID
+    kind: str
+    product_key: str
+    product_id: uuid.UUID | None
+    status: str
+    step_label: str | None
+    steps_done: int
+    steps_total: int
+    error: str | None
+    failed_step: str | None
+    # Earlier runs of this job, oldest first: {started_at, finished_at,
+    # error, failed_step}.
+    attempts: list[dict[str, Any]]
+    input_names: list[str]
+    inputs_kept: bool
+    retryable: bool
+    started_by_name: str | None
+    created_at: datetime
+    queued_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    closed_at: datetime | None
+    cancel_requested: bool
+    # When the hourly sweep will close it (generate_jobs.expires_at), so the
+    # screen can say how long a result or a failed job's inputs are kept.
+    expires_at: datetime | None
+    # Present on a succeeded job only: what the route returned before.
+    result: DocumentIngestOut | None = None
+
+
+def _started_by_name(session: Session, user_id: uuid.UUID | None) -> str | None:
+    """The starter's name across orgs (migration 0033's definer: the user
+    table is RLS'd to the viewer's org, and this screen is deployment-wide)."""
+    if user_id is None:
+        return None
+    row = session.execute(
+        text("SELECT display_name, deleted_at FROM auth.resolve_user_identity(:id)"),
+        {"id": user_id},
+    ).first()
+    if row is None:
+        return "a deleted account"
+    if row.deleted_at is not None:
+        return "an anonymized account"
+    return row.display_name
+
+
+def _job_out(
+    session: Session, job: BaselineGenerateJob, *, with_result: bool = True
+) -> GenerateJobOut:
+    return GenerateJobOut(
+        id=job.id,
+        kind=job.kind,
+        product_key=job.product_key,
+        product_id=job.product_id,
+        status=job.status,
+        step_label=job.step_label,
+        steps_done=job.steps_done,
+        steps_total=job.steps_total,
+        error=job.error,
+        failed_step=job.failed_step,
+        attempts=list(job.attempts or []),
+        input_names=[i["name"] for i in job.inputs or []],
+        inputs_kept=bool(job.inputs) and job.inputs_deleted_at is None,
+        retryable=generate_jobs.retryable(job),
+        started_by_name=_started_by_name(session, job.started_by),
+        created_at=job.created_at,
+        queued_at=job.queued_at,
+        started_at=job.started_at,
+        finished_at=job.finished_at,
+        closed_at=job.closed_at,
+        cancel_requested=job.cancel_requested_at is not None,
+        expires_at=generate_jobs.expires_at(job),
+        result=(
+            DocumentIngestOut.model_validate(job.result)
+            if with_result and job.status == "succeeded" and job.result
+            else None
+        ),
+    )
+
+
+def _in_progress_message(session: Session, job: BaselineGenerateJob) -> str:
+    who = _started_by_name(session, job.started_by) or "someone"
+    when = job.created_at.strftime("%Y-%m-%d %H:%M UTC")
+    return (
+        f"A generate for {job.product_key} is already {job.status}, started by {who} "
+        f"at {when}. Open it from Library > Tools, or cancel it there, before starting another."
+    )
+
+
+def _get_job(session: Session, job_id: uuid.UUID) -> BaselineGenerateJob:
+    job = session.get(BaselineGenerateJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Generate not found.")
+    return job
+
+
+def _audit_job(
+    session: Session,
+    job: BaselineGenerateJob,
+    action: str,
+    current_user: CurrentUser,
+    after: dict[str, Any] | None = None,
+) -> None:
+    log_event(
+        session,
+        org_id=None,
+        action=action,
+        entity_type="baseline_generate_job",
+        entity_id=job.id,
+        after_value={"product_key": job.product_key, "status": job.status, **(after or {})},
+        context={"via": "api"},
+        actor=str(current_user.id),
+        actor_type=actor_type_for(current_user),
+    )
+
+
+@router.get("/generate-jobs", response_model=list[GenerateJobOut])
+def list_generate_jobs(session: Session = Depends(get_session)) -> list[GenerateJobOut]:
+    """Every generate a person may still act on: queued, running, or
+    finished and neither applied, discarded, replaced nor expired. Without
+    results; open one for its result."""
+    jobs = session.scalars(
+        select(BaselineGenerateJob)
+        .where(BaselineGenerateJob.status.in_(generate_jobs.LIVE))
+        .order_by(BaselineGenerateJob.created_at.desc(), BaselineGenerateJob.id)
+    ).all()
+    return [_job_out(session, j, with_result=False) for j in jobs]
+
+
+@router.get("/generate-jobs/{job_id}", response_model=GenerateJobOut)
+def get_generate_job(job_id: uuid.UUID, session: Session = Depends(get_session)) -> GenerateJobOut:
+    return _job_out(session, _get_job(session, job_id))
+
+
+@router.post("/generate-jobs/{job_id}/cancel", response_model=GenerateJobOut)
+def cancel_generate_job(
+    job_id: uuid.UUID,
+    session: Session = Depends(get_session),
+    storage: StorageClient = Depends(get_storage_client),
+    current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
+) -> GenerateJobOut:
+    """Queued: cancelled now, and its inputs deleted. Running: the worker
+    stops before its next model call; one already sent runs to its end."""
+    job = _get_job(session, job_id)
+    try:
+        generate_jobs.cancel(session, storage, job)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit_job(session, job, "baseline_generate.cancel", current_user)
+    session.commit()
+    if job.status == "cancelled":
+        generate_jobs.delete_inputs(session, storage, job)
+        session.commit()
+    return _job_out(session, job)
+
+
+@router.post("/generate-jobs/{job_id}/retry", response_model=GenerateJobOut)
+def retry_generate_job(
+    job_id: uuid.UUID,
+    session: Session = Depends(get_session),
+    current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
+) -> GenerateJobOut:
+    """Queue a failed generate again with its stored inputs. It resumes
+    after the last model call that finished, so none is paid for twice."""
+    job = _get_job(session, job_id)
+    try:
+        generate_jobs.retry(session, job)
+    except generate_jobs.GenerateInProgress as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": _in_progress_message(session, exc.job), "job_id": str(exc.job.id)},
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit_job(
+        session, job, "baseline_generate.retry", current_user, {"attempt": len(job.attempts) + 1}
+    )
+    session.commit()
+    return _job_out(session, job)
+
+
+@router.post("/generate-jobs/{job_id}/discard", response_model=GenerateJobOut)
+def discard_generate_job(
+    job_id: uuid.UUID,
+    session: Session = Depends(get_session),
+    storage: StorageClient = Depends(get_storage_client),
+    current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
+) -> GenerateJobOut:
+    """Drop a finished generate's result, and its inputs if any are kept."""
+    job = _get_job(session, job_id)
+    try:
+        generate_jobs.discard(session, job)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _audit_job(session, job, "baseline_generate.discard", current_user)
+    session.commit()
+    generate_jobs.delete_inputs(session, storage, job)
+    session.commit()
+    return _job_out(session, job)
+
+
 @router.get("/{product_id}", response_model=ProductDetailOut)
 def get_product_detail(
     product_id: uuid.UUID, session: Session = Depends(get_session)
@@ -642,14 +849,33 @@ def import_dry_run(
 @router.post("/import/apply", response_model=ImportApplyOut, status_code=201)
 def import_apply(
     file: UploadFile = File(...),
+    generate_job_id: str = Form(""),
     session: Session = Depends(get_session),
+    storage: StorageClient = Depends(get_storage_client),
     current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
 ) -> ImportApplyOut:
     """Revalidates before writing -- see baseline_import.py's module
     docstring for why this isn't a formality (dry-run and apply are two
     independent stateless calls; nothing ties apply to a prior dry-run
     having actually happened).
+
+    `generate_job_id` names the generate the reviewed YAML came from, if
+    any. Applying closes it: a documents generate's inputs become the
+    tool's attached documents, as the wizard's own upload made them
+    before, and the job's copies are deleted (generate_jobs.py). The YAML
+    applied is the reviewed one, never the job's stored result.
     """
+    job: BaselineGenerateJob | None = None
+    if generate_job_id.strip():
+        try:
+            job = _get_job(session, uuid.UUID(generate_job_id.strip()))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid generate_job_id.") from exc
+        if job.status != "succeeded":
+            raise HTTPException(
+                status_code=409,
+                detail=f"That generate is {job.status}, so it cannot be applied.",
+            )
     raw = file.file.read()
     data, err = parse_yaml(raw)
     if err:
@@ -665,6 +891,17 @@ def import_apply(
     problems = validate(session, data, ctrl_lookup)
     if problems:
         raise HTTPException(status_code=422, detail={"problems": problems})
+    if job is not None:
+        try:
+            applying_key = normalize_product_key(str((data.get("product") or {}).get("key") or ""))
+        except ValueError:
+            applying_key = ""
+        if applying_key != job.product_key:
+            raise HTTPException(
+                status_code=422,
+                detail=f"That generate was for {job.product_key}, "
+                f"not {applying_key or 'this key'}.",
+            )
 
     result = _apply_baseline_import(session, data, ctrl_lookup, fw)
     # Looked up by the normalized key _seed_product actually wrote under,
@@ -698,7 +935,31 @@ def import_apply(
         actor=str(current_user.id),
         actor_type=actor_type_for(current_user),
     )
+    if job is not None:
+        docs = generate_jobs.take_inputs_for_apply(session, storage, job, product.id)
+        for doc in docs:
+            log_event(
+                session,
+                org_id=None,
+                action="product_document.upload",
+                entity_type="product_document",
+                entity_id=doc.id,
+                after_value={
+                    "product_id": str(product.id), "title": doc.title, "kind": doc.kind,
+                    "from_generate": str(job.id),
+                },
+                context={"via": "api"},
+                actor=str(current_user.id),
+                actor_type=actor_type_for(current_user),
+            )
+        _audit_job(
+            session, job, "baseline_generate.applied", current_user,
+            {"documents_attached": [str(d.id) for d in docs]},
+        )
     session.commit()
+    if job is not None:
+        generate_jobs.delete_inputs(session, storage, job)
+        session.commit()
     return ImportApplyOut(
         product_id=product.id,
         product_key=product.key,
@@ -823,7 +1084,139 @@ def import_dry_run_structured(
     )
 
 
-@router.post("/import/from-documents", response_model=DocumentIngestOut)
+def _read_ingest_files(files: list[UploadFile]) -> list[tuple[str, str, bytes]]:
+    """Each upload checked as before (extension, size, declared type, magic
+    bytes), returned as (name, mime, bytes). Two uploads sharing a name are
+    kept apart: the importer's messages and the YAML's source_docs name a
+    file by its name, and a reviewer must be able to tell which failed."""
+    out: list[tuple[str, str, bytes]] = []
+    used_names: set[str] = set()
+    for f in files:
+        raw_name = _safe_filename(f.filename or "upload")
+        if raw_name in used_names:
+            stem, dupe_ext = os.path.splitext(raw_name)
+            raw_name = f"{stem}-{sum(1 for n in used_names if n.startswith(stem))}{dupe_ext}"
+        used_names.add(raw_name)
+        ext = os.path.splitext(raw_name)[1].lower()
+        if ext not in _INGEST_ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=415,
+                detail=(
+                    f"File extension {ext!r} not permitted. "
+                    f"Allowed: {sorted(_INGEST_ALLOWED_EXTENSIONS)}"
+                ),
+            )
+        data = f.file.read()
+        if len(data) > _MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds 50 MB limit")
+        mime = f.content_type or mimetypes.guess_type(raw_name)[0] or "application/octet-stream"
+        if mime not in _INGEST_ALLOWED_MIME_TYPES:
+            raise HTTPException(
+                status_code=415,
+                detail=(
+                    f"Content-Type {mime!r} not permitted. "
+                    f"Allowed: {sorted(_INGEST_ALLOWED_MIME_TYPES)}"
+                ),
+            )
+        if not _verify_magic_bytes(data, mime):
+            raise HTTPException(
+                status_code=415,
+                detail=f"File bytes do not match declared Content-Type {mime!r}",
+            )
+        out.append((raw_name, mime, data))
+    _refuse_unreadable(out)
+    return out
+
+
+def _refuse_unreadable(files: list[tuple[str, str, bytes]]) -> None:
+    """Extract the text now, as the job will: a corrupt, encrypted or
+    image-only document is refused at once and for free, naming the file,
+    rather than queued to fail in the worker."""
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        paths = []
+        for name, _mime, data in files:
+            path = os.path.join(tmp_dir, name)
+            with open(path, "wb") as fh:
+                fh.write(data)
+            paths.append(path)
+        try:
+            read_documents(*paths)
+        except DocumentIngestError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _require_ai_provider(session: Session) -> None:
+    """Refuse before anything is stored when no model can be called: free
+    and at once, rather than a job that fails on its first step."""
+    try:
+        provider = get_ai_provider(session)
+    except CredentialCipherError as exc:
+        # A deployment-level key problem (WINGRC_CREDENTIAL_ENCRYPTION_KEYS
+        # missing or rotated away from what encrypted the credential): an
+        # operator's fault, not something a reviewer fixes.
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        # The stored config is unusable (ai/__init__.py's state 3).
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if isinstance(provider, NullProvider):
+        raise HTTPException(status_code=422, detail=NOT_CONFIGURED_MESSAGE)
+
+
+def _start_generate(
+    session: Session,
+    storage: StorageClient,
+    current_user: CurrentUser,
+    **kwargs: Any,
+) -> GenerateJobOut:
+    try:
+        job, replaced = generate_jobs.enqueue(
+            session, storage, started_by=current_user.id, **kwargs
+        )
+    except generate_jobs.GenerateInProgress as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"message": _in_progress_message(session, exc.job), "job_id": str(exc.job.id)},
+        ) from exc
+    log_event(
+        session,
+        org_id=None,
+        action="baseline_generate.start",
+        entity_type="baseline_generate_job",
+        entity_id=job.id,
+        after_value={
+            "kind": job.kind,
+            "product_key": job.product_key,
+            "inputs": [i["name"] for i in job.inputs],
+            "steps_total": job.steps_total,
+            "replaced": [str(r.id) for r in replaced],
+        },
+        context={"via": "api"},
+        actor=str(current_user.id),
+        actor_type=actor_type_for(current_user),
+    )
+    for old in replaced:
+        log_event(
+            session,
+            org_id=None,
+            action="baseline_generate.replaced",
+            entity_type="baseline_generate_job",
+            entity_id=old.id,
+            after_value={"replaced_by": str(job.id)},
+            context={"via": "api"},
+            actor=str(current_user.id),
+            actor_type=actor_type_for(current_user),
+        )
+    session.commit()
+    for old in replaced:
+        generate_jobs.delete_inputs(session, storage, old)
+    session.commit()
+    return _job_out(session, job)
+
+
+@router.post("/import/from-documents", response_model=GenerateJobOut, status_code=202)
 def import_from_documents(
     files: list[UploadFile] = File(...),
     product_key: str = Form(...),
@@ -831,21 +1224,20 @@ def import_from_documents(
     asset_type: str = Form("SPA"),
     framework: str = Form("NIST 800-171 Rev 2 / CMMC L2"),
     session: Session = Depends(get_session),
-) -> DocumentIngestOut:
-    """Run the document-ingestion pipeline (importers/document.py) against
-    1-2 uploaded vendor documents and feed its output through the SAME
-    dry-run preview path a hand-authored YAML upload uses
-    (baseline_import.build_preview) -- this endpoint writes nothing.
-    /import/apply (above) is still the only write path, and it still forces
-    is_published=False on any import via reset_published=True, AI-sourced
-    or not -- nothing an AI produces reaches a tenant without a human
-    reviewing this exact preview and then calling apply.
+    storage: StorageClient = Depends(get_storage_client),
+    current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
+) -> GenerateJobOut:
+    """Start a generate of a baseline from 1-2 vendor documents, run by the
+    worker (generate_jobs.py), and return the job at once. The result is
+    the same dry-run preview this route returned before 2026-12-02, read
+    from `GET /admin/products/generate-jobs/{job_id}`; nothing is written
+    to the library until /import/apply, which still forces
+    is_published=False.
 
     coverage_basis is deliberately left unset by the ingestion pipeline for
-    every provider_satisfies/shared entry, so the returned preview will
-    always report a problem for those until a reviewer edits the YAML to
-    set it -- see baseline.py:ControlEntry.coverage_basis's docstring for
-    why that gap is intentional, not a bug.
+    every provider_satisfies/shared entry, so the preview always reports a
+    problem for those until a reviewer sets it -- see
+    baseline.py:ControlEntry.coverage_basis's docstring.
     """
     if not (1 <= len(files) <= _MAX_INGEST_FILES):
         raise HTTPException(
@@ -855,123 +1247,23 @@ def import_from_documents(
     if not product_key.strip():
         raise HTTPException(status_code=422, detail="product_key is required.")
     try:
-        # Fail fast, before any file processing or the AI call below --
-        # a bad key shape is a free, instant rejection, not something
-        # worth spending a paid completion on.
         product_key = normalize_product_key(product_key)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # A per-request temp dir with real filenames inside it, not
-    # tempfile.mkstemp()'s randomly-named files -- ingest_document()'s
-    # error messages (and the returned YAML's source_docs) name the file
-    # by its Path.name, and a random "tmpXXXXXX.pdf" tells a reviewer
-    # nothing about which of their uploads actually failed.
-    tmp_dir = tempfile.mkdtemp()
-    tmp_paths: list[str] = []
-    used_names: set[str] = set()
-    try:
-        for f in files:
-            raw_name = _safe_filename(f.filename or "upload")
-            if raw_name in used_names:
-                # Two uploads sharing a filename in the same request --
-                # keep both distinguishable rather than the second
-                # silently overwriting the first on disk.
-                stem, dupe_ext = os.path.splitext(raw_name)
-                raw_name = f"{stem}-{sum(1 for n in used_names if n.startswith(stem))}{dupe_ext}"
-            used_names.add(raw_name)
-            ext = os.path.splitext(raw_name)[1].lower()
-            if ext not in _INGEST_ALLOWED_EXTENSIONS:
-                raise HTTPException(
-                    status_code=415,
-                    detail=(
-                        f"File extension {ext!r} not permitted. "
-                        f"Allowed: {sorted(_INGEST_ALLOWED_EXTENSIONS)}"
-                    ),
-                )
-            data = f.file.read()
-            if len(data) > _MAX_FILE_BYTES:
-                raise HTTPException(status_code=413, detail="File exceeds 50 MB limit")
-            mime = (
-                f.content_type
-                or mimetypes.guess_type(raw_name)[0]
-                or "application/octet-stream"
-            )
-            if mime not in _INGEST_ALLOWED_MIME_TYPES:
-                raise HTTPException(
-                    status_code=415,
-                    detail=(
-                        f"Content-Type {mime!r} not permitted. "
-                        f"Allowed: {sorted(_INGEST_ALLOWED_MIME_TYPES)}"
-                    ),
-                )
-            if not _verify_magic_bytes(data, mime):
-                raise HTTPException(
-                    status_code=415,
-                    detail=f"File bytes do not match declared Content-Type {mime!r}",
-                )
-            path = os.path.join(tmp_dir, raw_name)
-            with open(path, "wb") as fh:
-                fh.write(data)
-            tmp_paths.append(path)
-
-        try:
-            ai_provider = get_ai_provider(session)
-        except CredentialCipherError as exc:
-            # A deployment-level key problem (WINGRC_CREDENTIAL_ENCRYPTION_KEYS
-            # missing/rotated away from what encrypted the stored credential)
-            # -- distinct from "not configured" (a clean 422 below) and from
-            # a bad key at the provider itself (also a 422, raised inside
-            # ingest_document below). This one is an operator/deployment
-            # fault, not something a reviewer fixes by re-entering a key.
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            # The stored config itself is unusable (ai/__init__.py's state
-            # 3 -- decrypts fine, but parse_settings rejects it, e.g. an
-            # unsupported provider value). Not the same message as "no
-            # credential at all" (NullProvider's RuntimeError, surfaced via
-            # DocumentIngestError below) or a call-time provider failure
-            # (also below) -- str(exc) already names the specific problem.
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        # Everything this route reads before the model call is read; give
-        # the connection back for the minutes the call takes.
-        end_transaction(session)
-
-        try:
-            entry = ingest_document(
-                *tmp_paths,
-                product_key=product_key,
-                ai_provider=ai_provider,
-                category=category,
-                asset_type=asset_type,
-                framework=framework,
-            )
-        except DocumentIngestError as exc:
-            # Covers the ai_provider="none" case too (importers/document.py
-            # normalizes NullProvider's RuntimeError into this) -- clean,
-            # specific 422, never a raw 500.
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    entry.product.ai_generated_at = datetime.now(UTC).isoformat()
-    entry.product.ai_generated_model = ai_provider.identity
-    data_dict = to_yaml_dict(entry)
-
-    fw, ctrl_lookup = _load_framework_and_controls(session)
-    if fw is None:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Framework '{_FRAMEWORK_KEY}' not found -- run 'wingrc seed-catalog' first.",
-        )
-    preview = build_preview(session, data_dict, ctrl_lookup)
-
-    return DocumentIngestOut(
-        yaml=_yaml.safe_dump(data_dict, sort_keys=False),
-        preview=_preview_out(preview),
-        product=_product_meta_out(data_dict.get("product") or {}),
-        controls=_control_rows_out(preview.control_rows),
+    read = _read_ingest_files(files)
+    _require_ai_provider(session)
+    existing = session.scalars(select(Product).where(Product.key == product_key)).first()
+    return _start_generate(
+        session,
+        storage,
+        current_user,
+        kind="documents",
+        product_key=product_key,
+        product_id=existing.id if existing else None,
+        params={"category": category, "asset_type": asset_type, "framework": framework},
+        files=read,
+        steps_total=1,
     )
 
 
@@ -1156,7 +1448,9 @@ def fetch_research_urls(
 
 
 @router.post(
-    "/{product_id}/import/from-documents-with-research", response_model=DocumentIngestOut
+    "/{product_id}/import/from-documents-with-research",
+    response_model=GenerateJobOut,
+    status_code=202,
 )
 def import_from_documents_with_research(
     product_id: uuid.UUID,
@@ -1167,31 +1461,31 @@ def import_from_documents_with_research(
     framework: str = Form("NIST 800-171 Rev 2 / CMMC L2"),
     session: Session = Depends(get_session),
     storage: StorageClient = Depends(get_storage_client),
-) -> DocumentIngestOut:
-    """Re-run document ingestion for an EXISTING product with AI research
-    of already-fetched, already-approved documentation pages added.
+    current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
+) -> GenerateJobOut:
+    """Start a re-generate for an EXISTING product with already-fetched,
+    already-approved documentation pages added, run by the worker
+    (generate_jobs.py): one model call for the documents and one per page.
 
     §0, non-negotiable: web research may propose ADDITIONAL coverage; it
     may never override a CRM disclaim. Enforced in code by
-    importers/research.py:merge_research(), not by prompting either AI
-    call to behave -- see that function's own docstring for the exact
-    per-control merge rule.
+    importers/research.py:merge_research(), which the job's result is built
+    through, not by prompting either model call to behave.
 
-    Writes nothing (same discipline as /import/from-documents above) --
-    this is a dry-run preview; /import/apply is still the only write path.
-    The web pages named by research_document_ids were already written as
-    ProductDocument rows by /research/fetch, which is a deliberate,
-    immediate action (attaching a document), not part of this dry-run/
-    apply distinction -- identical to how an uploaded file already becomes
-    a stored document independent of whether any particular ingestion run
-    that follows gets applied.
+    Writes nothing to the library -- the result is a dry-run preview, and
+    /import/apply is still the only write path. The pages named by
+    research_document_ids were already written as ProductDocument rows by
+    /research/fetch, a deliberate act of its own.
 
     At least one CRM/baseline document is required -- "attached documents
-    first, web as a supplement" (§0) means web research supplements a real
-    document-based conclusion, it does not substitute for one. Running
-    with zero uploaded documents would mean nothing exists for a web
-    proposal to ever conflict with, silently defeating the very check this
-    endpoint exists to enforce.
+    first, web as a supplement" (§0): web research supplements a
+    document-based conclusion and cannot replace one. With no document there
+    would be nothing for a web proposal to conflict with, silently defeating
+    the check merge_research() exists to make.
+
+    Everything that can be refused for free is refused here, before the
+    job is queued: the files, the page ids, the combined page size, and a
+    missing AI provider.
     """
     product = _get_product(session, product_id)
     if not (1 <= len(files) <= _MAX_INGEST_FILES):
@@ -1221,153 +1515,40 @@ def import_from_documents_with_research(
                 detail="One or more research_document_ids were not found for this product "
                 "(or are not web_research documents).",
             )
+        # Kept in the order given: the job's steps are the pages in this order.
+        by_id = {d.id: d for d in research_docs}
+        research_docs = [by_id[i] for i in parsed_ids]
 
-    start = time.monotonic()
+    read = _read_ingest_files(files)
 
-    tmp_dir = tempfile.mkdtemp()
-    tmp_paths: list[str] = []
-    used_names: set[str] = set()
-    try:
-        for f in files:
-            raw_name = _safe_filename(f.filename or "upload")
-            if raw_name in used_names:
-                stem, dupe_ext = os.path.splitext(raw_name)
-                raw_name = f"{stem}-{sum(1 for n in used_names if n.startswith(stem))}{dupe_ext}"
-            used_names.add(raw_name)
-            ext = os.path.splitext(raw_name)[1].lower()
-            if ext not in _INGEST_ALLOWED_EXTENSIONS:
-                raise HTTPException(
-                    status_code=415,
-                    detail=f"File extension {ext!r} not permitted. "
-                    f"Allowed: {sorted(_INGEST_ALLOWED_EXTENSIONS)}",
-                )
-            data = f.file.read()
-            if len(data) > _MAX_FILE_BYTES:
-                raise HTTPException(status_code=413, detail="File exceeds 50 MB limit")
-            mime = f.content_type or mimetypes.guess_type(raw_name)[0] or "application/octet-stream"
-            if mime not in _INGEST_ALLOWED_MIME_TYPES:
-                raise HTTPException(
-                    status_code=415,
-                    detail=f"Content-Type {mime!r} not permitted. "
-                    f"Allowed: {sorted(_INGEST_ALLOWED_MIME_TYPES)}",
-                )
-            if not _verify_magic_bytes(data, mime):
-                raise HTTPException(
-                    status_code=415,
-                    detail=f"File bytes do not match declared Content-Type {mime!r}",
-                )
-            path = os.path.join(tmp_dir, raw_name)
-            with open(path, "wb") as fh:
-                fh.write(data)
-            tmp_paths.append(path)
-
-        try:
-            ai_provider = get_ai_provider(session)
-        except CredentialCipherError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        except RuntimeError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        # The research documents and the product are read; the model calls
-        # below (one for the documents, one per web page) hold no connection.
-        end_transaction(session)
-
-        try:
-            primary = ingest_document(
-                *tmp_paths,
-                product_key=product.key,
-                ai_provider=ai_provider,
-                category=category,
-                asset_type=asset_type,
-                framework=framework,
-            )
-        except DocumentIngestError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
-
-    # --- web-research pass: one AI call per approved, already-fetched page ---
-    web_entries = []
     total_web_chars = 0
-    pages_included = 0
-    if research_docs:
-        total_web_chars_check = 0
-        page_texts: list[tuple[str, str]] = []  # (url, text)
-        for doc in research_docs:
-            raw = storage.get_bytes(doc.storage_key)
-            text, _title = extract_web_text(raw, doc.mime_type)
-            total_web_chars_check += len(text)
-            page_texts.append((doc.source_docs_ref or doc.title, text))
-        if total_web_chars_check > MAX_TOTAL_WEB_CHARS:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Combined web-research text ({total_web_chars_check:,} characters) "
-                f"exceeds the {MAX_TOTAL_WEB_CHARS:,}-character total limit for one "
-                "ingestion run. Approve fewer pages.",
-            )
-        for url, text in page_texts:
-            try:
-                entries = ingest_web_page(text, source_url=url, ai_provider=ai_provider)
-            except ResearchIngestError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            web_entries.extend(entries)
-            total_web_chars += len(text)
-            pages_included += 1
-
-    if web_entries or research_docs:
-        data_dict, extra_flags, merge_summary = merge_research(primary, web_entries)
-        # Keep the YAML's existing source_docs convention working (§2):
-        # list every fetched URL alongside the uploaded document filenames
-        # already there, so a reader sees both at a glance -- a bare URL
-        # already reads unambiguously differently from a filename, no
-        # extra formatting needed to tell them apart.
-        source_docs = list(data_dict.get("product", {}).get("source_docs") or [])
-        for doc in research_docs:
-            if doc.source_docs_ref and doc.source_docs_ref not in source_docs:
-                source_docs.append(doc.source_docs_ref)
-        data_dict.setdefault("product", {})["source_docs"] = source_docs
-    else:
-        data_dict = to_yaml_dict(primary)
-        extra_flags = []
-        merge_summary = None
-
-    data_dict.setdefault("product", {})["ai_generated_at"] = datetime.now(UTC).isoformat()
-    data_dict["product"]["ai_generated_model"] = ai_provider.identity
-
-    fw, ctrl_lookup = _load_framework_and_controls(session)
-    if fw is None:
+    for doc in research_docs:
+        text_, _title = extract_web_text(storage.get_bytes(doc.storage_key), doc.mime_type)
+        total_web_chars += len(text_)
+    if total_web_chars > MAX_TOTAL_WEB_CHARS:
         raise HTTPException(
-            status_code=409,
-            detail=f"Framework '{_FRAMEWORK_KEY}' not found -- run 'wingrc seed-catalog' first.",
+            status_code=422,
+            detail=f"Combined web-research text ({total_web_chars:,} characters) "
+            f"exceeds the {MAX_TOTAL_WEB_CHARS:,}-character total limit for one "
+            "ingestion run. Approve fewer pages.",
         )
-    preview = build_preview(session, data_dict, ctrl_lookup)
-    # The disclaim-contradiction check already ran INSIDE build_preview()
-    # over every row, including the newly-added web ones (§6) -- extend
-    # with the cross-source CRM-vs-web conflicts merge_research() found,
-    # which build_preview() has no way to know about on its own.
-    preview.disclaim_flags = preview.disclaim_flags + extra_flags
 
-    elapsed = time.monotonic() - start
-    research_out = (
-        ResearchCostOut(
-            pages_included=pages_included,
-            total_web_characters=total_web_chars,
-            estimated_added_tokens=total_web_chars // 4,
-            ai_calls_added=pages_included,
-            elapsed_seconds=round(elapsed, 1),
-            controls_added_from_web=merge_summary.controls_added_from_web if merge_summary else 0,
-            conflicts_flagged=merge_summary.conflicts_flagged if merge_summary else 0,
-        )
-        if research_docs
-        else None
-    )
-
-    return DocumentIngestOut(
-        yaml=_yaml.safe_dump(data_dict, sort_keys=False),
-        preview=_preview_out(preview),
-        product=_product_meta_out(data_dict.get("product") or {}),
-        controls=_control_rows_out(preview.control_rows),
-        research=research_out,
+    _require_ai_provider(session)
+    return _start_generate(
+        session,
+        storage,
+        current_user,
+        kind="documents_with_research",
+        product_key=product.key,
+        product_id=product.id,
+        params={
+            "category": category,
+            "asset_type": asset_type,
+            "framework": framework,
+            "research_document_ids": [str(d.id) for d in research_docs],
+        },
+        files=read,
+        steps_total=1 + len(research_docs),
     )
 
 

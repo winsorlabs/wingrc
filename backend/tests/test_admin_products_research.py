@@ -39,6 +39,7 @@ from app.models import (
 from app.storage import StorageClient, get_storage_client
 from app.web_fetch import FetchResult
 from tests.conftest import _app_session, _authed
+from tests.generate_job_support import generate
 
 pytestmark = pytest.mark.integration
 
@@ -139,7 +140,7 @@ class _StubProvider(AIProvider):
     def __init__(self, response: str):
         self._response = response
 
-    def complete(self, system, user, *, max_tokens=8192):
+    def complete(self, system, user, *, max_tokens=8192, **_kw):
         return self._response
 
     @property
@@ -396,8 +397,10 @@ def test_with_research_requires_at_least_one_document(admin_client, db_session, 
         db_session, storage, seed["product"].id,
         url="https://docs.vendor.com/x", html=b"<html></html>",
     )
-    r = admin_client.post(
+    r = generate(
+        admin_client, db_session,
         f"/admin/products/{seed['product'].id}/import/from-documents-with-research",
+        storage=storage,
         files=[],
         data={"research_document_ids": str(doc.id)},
     )
@@ -423,7 +426,7 @@ def test_with_research_new_control_is_added_and_reported(admin_client, db_sessio
     ])
 
     class _SequencedProvider(AIProvider):
-        def complete(self, system, user, *, max_tokens=8192):
+        def complete(self, system, user, *, max_tokens=8192, **_kw):
             return next(call_responses)
 
         @property
@@ -445,8 +448,10 @@ def test_with_research_new_control_is_added_and_reported(admin_client, db_sessio
         patch("app.routers.admin_products.get_ai_provider", return_value=_SequencedProvider()),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
+        r = generate(
+            admin_client, db_session,
             f"/admin/products/{seed['product'].id}/import/from-documents-with-research",
+            storage=storage,
             files={"files": ("crm.pdf", b"%PDF-1.4 fake", "application/pdf")},
             data={"research_document_ids": str(doc.id)},
         )
@@ -487,7 +492,7 @@ def test_with_research_disclaimed_control_is_flagged_not_upgraded(
     ])
 
     class _SequencedProvider(AIProvider):
-        def complete(self, system, user, *, max_tokens=8192):
+        def complete(self, system, user, *, max_tokens=8192, **_kw):
             return next(call_responses)
 
         @property
@@ -498,8 +503,10 @@ def test_with_research_disclaimed_control_is_flagged_not_upgraded(
         patch("app.routers.admin_products.get_ai_provider", return_value=_SequencedProvider()),
         patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT),
     ):
-        r = admin_client.post(
+        r = generate(
+            admin_client, db_session,
             f"/admin/products/{seed['product'].id}/import/from-documents-with-research",
+            storage=storage,
             files={"files": ("crm.pdf", b"%PDF-1.4 fake", "application/pdf")},
             data={"research_document_ids": str(doc.id)},
         )
@@ -520,8 +527,10 @@ def test_with_research_disclaimed_control_is_flagged_not_upgraded(
 def test_with_research_rejects_unknown_research_document_id(admin_client, db_session, storage):
     seed = _seed_product(db_session)
     with patch("app.importers.document.extract_text", return_value=_STUB_EXTRACTED_TEXT):
-        r = admin_client.post(
+        r = generate(
+            admin_client, db_session,
             f"/admin/products/{seed['product'].id}/import/from-documents-with-research",
+            storage=storage,
             files={"files": ("crm.pdf", b"%PDF-1.4 fake", "application/pdf")},
             data={"research_document_ids": str(uuid.uuid4())},
         )

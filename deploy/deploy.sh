@@ -50,6 +50,20 @@ docker compose build backend worker nginx provision
 # makes the bucket and the app's scoped account, and exits; a failure stops
 # the deploy here, with the old containers still serving (app/provision.py).
 docker compose run --rm --no-deps -T provision
+# Recreating the worker ends a baseline generate it is running; the job is
+# recorded failed, naming the step, for its starter to Retry
+# (backend/app/generate_jobs.py). Said here, not waited for. Asked of the
+# backend still running, so a deploy from before the command existed says
+# it could not ask, rather than nothing.
+if open_generates="$(docker compose exec -T backend wingrc generate-jobs-open 2>/dev/null)"; then
+  if [ -n "$open_generates" ]; then
+    echo "WARNING: generate: restarting the worker ends these baseline generates;"
+    echo "  each is recorded failed and can be retried:"
+    printf '%s\n' "$open_generates" | sed 's/^/  /'
+  fi
+else
+  echo "WARNING: generate: could not list open baseline generates from the running backend"
+fi
 # --no-deps is not optional: see docs/deployment.md (it once recreated db).
 docker compose up -d --no-deps backend worker nginx
 

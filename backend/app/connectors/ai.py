@@ -135,11 +135,63 @@ def parse_settings(config: dict, credential: dict) -> AISettings:
     return AISettings(provider=provider, model=model, api_key=api_key)
 
 
-def run_completion(settings: AISettings, system: str, user: str, max_tokens: int) -> str:
+# How many model calls a request may make, set here rather than left to
+# the SDK (2026-12-02). The SDK's default is 2 retries and a 10-minute
+# timeout, so a ten-page with-research generate (1 document call + 10 page
+# calls) could make 33 calls, each one billed if it got as far as
+# generating, without anything in the product asking for a retry.
+#
+# - The SDK retries nothing (max_retries=0).
+# - WinGRC retries a call once, and only when Anthropic refused it before
+#   generating anything: 429 (rate limited) and 529 (overloaded). Those
+#   are not billed, so a ten-page generate still makes at most 11 billed
+#   calls, and at most 22 requests in all.
+# - A timeout is never retried. The call may have been generating, and so
+#   billed, and a second try at the same input usually times out again.
+#   Anything else (400, 401, 500, a dropped connection) fails the call.
+#
+# Measured on live (claude-sonnet-4-6, docs/roadmap.md, "The with-research
+# generate timed out at 60 s on live"): the document call took 66 s, and
+# 154 s on a larger CRM; a page call 34 s; suggest-urls 11 s. So the
+# generate job sets 300 s for the document call (about twice the slowest
+# seen) and 120 s for a page (about 3.5 times). DEFAULT_TIMEOUT_SECONDS is
+# for every other caller, all of them short calls behind a request.
+# tests/test_ai_connector.py holds the retry count and both statuses.
+MAX_RETRIES = 1
+RETRY_STATUSES = frozenset({429, 529})
+_RETRY_WAIT_DEFAULT_SECONDS = 20.0
+_RETRY_WAIT_MAX_SECONDS = 60.0
+DEFAULT_TIMEOUT_SECONDS = 120.0
+
+
+def _retry_wait(exc) -> float:
+    """Anthropic's retry-after header when it sends one, within bounds."""
+    try:
+        value = float(exc.response.headers.get("retry-after", ""))
+    except (AttributeError, TypeError, ValueError):
+        return _RETRY_WAIT_DEFAULT_SECONDS
+    return min(max(value, 1.0), _RETRY_WAIT_MAX_SECONDS)
+
+
+def _sleep(seconds: float) -> None:  # a seam for tests
+    import time
+
+    time.sleep(seconds)
+
+
+def run_completion(
+    settings: AISettings,
+    system: str,
+    user: str,
+    max_tokens: int,
+    *,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> str:
     """The one place that actually calls the Anthropic SDK -- see this
     module's own docstring for why both test_connection and the real
     ingestion path (ai/anthropic_.py) go through here rather than each
-    having their own copy.
+    having their own copy. The retry count and timeout are this module's
+    MAX_RETRIES and the caller's `timeout`, never the SDK's defaults.
     """
     try:
         import anthropic as _anthropic
@@ -148,43 +200,63 @@ def run_completion(settings: AISettings, system: str, user: str, max_tokens: int
             "anthropic package not installed. Run: pip install 'wingrc-backend[ai]'"
         ) from e
 
-    client = _anthropic.Anthropic(api_key=settings.api_key)
-    try:
-        msg = client.messages.create(
-            model=settings.model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
-    except _anthropic.AuthenticationError as e:
-        raise AIConnectionError(
+    client = _anthropic.Anthropic(api_key=settings.api_key, max_retries=0, timeout=timeout)
+    retries = 0
+    while True:
+        try:
+            msg = client.messages.create(
+                model=settings.model,
+                max_tokens=max_tokens,
+                system=system,
+                messages=[{"role": "user", "content": user}],
+            )
+            break
+        except _anthropic.APIStatusError as e:
+            if e.status_code in RETRY_STATUSES and retries < MAX_RETRIES:
+                retries += 1
+                _sleep(_retry_wait(e))
+                continue
+            raise _categorize(_anthropic, settings, e, timeout) from e
+        except _anthropic.APIConnectionError as e:
+            raise _categorize(_anthropic, settings, e, timeout) from e
+    return msg.content[0].text
+
+
+def _categorize(
+    _anthropic, settings: AISettings, e: Exception, timeout: float
+) -> AIConnectionError:
+    if isinstance(e, _anthropic.AuthenticationError):
+        return AIConnectionError(
             "Anthropic rejected the API key (HTTP 401) -- check it's active and correctly entered."
-        ) from e
-    except _anthropic.PermissionDeniedError as e:
-        raise AIConnectionError(
+        )
+    if isinstance(e, _anthropic.PermissionDeniedError):
+        return AIConnectionError(
             f"Anthropic denied access (HTTP 403) -- this key may not have permission for "
             f"model {settings.model!r}, or for the API at all."
-        ) from e
-    except _anthropic.RateLimitError as e:
-        raise AIConnectionError(
-            "Anthropic rate-limited this request (HTTP 429) -- wait a moment and try again."
-        ) from e
-    except _anthropic.NotFoundError as e:
-        raise AIConnectionError(
+        )
+    if isinstance(e, _anthropic.RateLimitError):
+        return AIConnectionError(
+            "Anthropic rate-limited this request (HTTP 429), and again on the one retry "
+            "-- wait a moment and try again."
+        )
+    if isinstance(e, _anthropic.NotFoundError):
+        return AIConnectionError(
             f"Anthropic returned HTTP 404 -- model {settings.model!r} may not exist or "
             "isn't available to this account."
-        ) from e
-    except _anthropic.APITimeoutError as e:
-        raise AIConnectionError("Timed out connecting to Anthropic.") from e
-    except _anthropic.APIConnectionError as e:
-        raise AIConnectionError(f"Could not reach Anthropic: {e}") from e
-    except _anthropic.APIStatusError as e:
+        )
+    if isinstance(e, _anthropic.APITimeoutError):
+        return AIConnectionError(
+            f"Timed out: the call to Anthropic did not finish within {timeout:.0f} s, "
+            "and a timed-out call is not retried."
+        )
+    if isinstance(e, _anthropic.APIStatusError):
         # Catch-all for any other 4xx/5xx this module doesn't name
         # individually (e.g. BadRequestError, OverloadedError) -- still a
         # specific status code and Anthropic's own message, never a bare
         # "failed".
-        raise AIConnectionError(f"Anthropic returned HTTP {e.status_code}: {e.message}") from e
-    return msg.content[0].text
+        retried = " (after one retry)" if e.status_code in RETRY_STATUSES else ""
+        return AIConnectionError(f"Anthropic returned HTTP {e.status_code}{retried}: {e.message}")
+    return AIConnectionError(f"Could not reach Anthropic: {e}")
 
 
 def _test_connection(

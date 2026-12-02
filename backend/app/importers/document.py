@@ -371,33 +371,12 @@ def _parse_control(raw: dict[str, Any]) -> ControlEntry:
 # ---------------------------------------------------------------------------
 
 
-def ingest_document(
-    *paths: str | Path,
-    product_key: str,
-    ai_provider: AIProvider,
-    category: str = "ESP",
-    asset_type: str = "SPA",
-    framework: str = "NIST 800-171 Rev 2 / CMMC L2",
-) -> BaselineEntry:
-    """Extract candidate baseline entries from one or more vendor documents.
-
-    Pass two documents when both a CRM and an MSP baseline are available.
-    The AI cross-references them: the baseline resolves which product is
-    authoritative per control family; the CRM resolves the per-objective
-    responsibility split.
-
-    Args:
-        *paths:       One or more PDF or DOCX files (CRM, baseline doc, …).
-        product_key:  Baseline library slug, e.g. "rocketcyber". Not inferred
-                      from the doc — the author assigns this identifier.
-        ai_provider:  The configured AIProvider instance.
-        category:     CMMC asset category (default "ESP").
-        asset_type:   CMMC asset type (default "SPA").
-        framework:    Framework version string.
-
-    Returns:
-        A candidate BaselineEntry with summary computed. Nothing is persisted.
-    """
+def read_documents(*paths: str | Path) -> tuple[str, list[str]]:
+    """Extract every document's text, refusing one that yields almost
+    nothing, and the combined text if it is over the limit. Returns the
+    combined text and the file names. Free (no model call), so the generate
+    route runs it before queueing a job (generate_jobs.py): a document that
+    cannot be read is refused at once, not as a job that fails later."""
     doc_texts: list[str] = []
     source_docs: list[str] = []
     for path in paths:
@@ -430,6 +409,44 @@ def ingest_document(
             "into smaller documents or trim to the sections that describe "
             "control coverage."
         )
+    return combined, source_docs
+
+
+def _timeout_kw(timeout: float | None) -> dict[str, float]:
+    """Pass a timeout only when one is set, so a provider written before
+    the argument existed still works for the request paths."""
+    return {} if timeout is None else {"timeout": timeout}
+
+
+def ingest_document(
+    *paths: str | Path,
+    product_key: str,
+    ai_provider: AIProvider,
+    category: str = "ESP",
+    asset_type: str = "SPA",
+    framework: str = "NIST 800-171 Rev 2 / CMMC L2",
+    timeout: float | None = None,
+) -> BaselineEntry:
+    """Extract candidate baseline entries from one or more vendor documents.
+
+    Pass two documents when both a CRM and an MSP baseline are available.
+    The AI cross-references them: the baseline resolves which product is
+    authoritative per control family; the CRM resolves the per-objective
+    responsibility split.
+
+    Args:
+        *paths:       One or more PDF or DOCX files (CRM, baseline doc, …).
+        product_key:  Baseline library slug, e.g. "rocketcyber". Not inferred
+                      from the doc — the author assigns this identifier.
+        ai_provider:  The configured AIProvider instance.
+        category:     CMMC asset category (default "ESP").
+        asset_type:   CMMC asset type (default "SPA").
+        framework:    Framework version string.
+
+    Returns:
+        A candidate BaselineEntry with summary computed. Nothing is persisted.
+    """
+    combined, source_docs = read_documents(*paths)
 
     if len(paths) > 1:
         user_msg = (
@@ -443,7 +460,7 @@ def ingest_document(
 
     try:
         raw_json = ai_provider.complete(
-            _SYSTEM_PROMPT, user_msg, max_tokens=_INGEST_MAX_TOKENS
+            _SYSTEM_PROMPT, user_msg, max_tokens=_INGEST_MAX_TOKENS, **_timeout_kw(timeout)
         )
     except DocumentIngestError:
         raise

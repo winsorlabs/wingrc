@@ -7,8 +7,11 @@ from abc import ABC, abstractmethod
 
 class AIProvider(ABC):
     @abstractmethod
-    def complete(self, system: str, user: str, *, max_tokens: int = 8192) -> str:
-        """Send a prompt pair and return the text response."""
+    def complete(
+        self, system: str, user: str, *, max_tokens: int = 8192, timeout: float | None = None
+    ) -> str:
+        """Send a prompt pair and return the text response. `timeout` is the
+        call's limit in seconds; None is connectors/ai.py's default."""
         ...
 
     @property

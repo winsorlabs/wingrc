@@ -2150,6 +2150,96 @@ class JobRun(Base):
     )
 
 
+class BaselineGenerateJob(Base):
+    """One generate of a baseline from vendor documents, run by the worker
+    (generate_jobs.py, migration 0080). The request that starts one stores
+    its inputs, writes this row and returns; the worker makes the model
+    calls and writes the result here; the wizard polls for it.
+
+    Deployment-wide, like Product and ProductDocument: no org_id and no
+    RLS. Every table a generate reads is deployment-wide, so its body runs
+    with no org set (generate_jobs.py's module docstring, and
+    tests/test_generate_jobs.py, which holds that a read of an org-scoped
+    table from a job raises WR001 rather than matching nothing).
+
+    What lives how long is generate_jobs.py's module docstring. In short:
+    the inputs exist only while the job is queued, running, or failed
+    and retryable; the result only until it is applied, discarded,
+    replaced or expired. `attempts` keeps each earlier run's outcome, so
+    a retried job still says how it failed before.
+    """
+
+    __tablename__ = "baseline_generate_job"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    # documents | documents_with_research
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    # The normalized key: a new product has no id yet, so "one open
+    # generate per tool" is held on the key (the partial unique index).
+    product_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("product.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    # category, asset_type, framework, research_document_ids
+    params: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    # [{"name", "mime", "key", "bytes"}]; emptied when the inputs are deleted.
+    inputs: Mapped[list] = mapped_column(JSONB, nullable=False)
+    inputs_deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Each finished model call's output, so a Retry resumes after the last
+    # call that succeeded rather than paying for it again.
+    partial: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    steps_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    steps_done: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    step_label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failed_step: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[list] = mapped_column(JSONB, nullable=False, server_default="[]")
+    started_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("user.id", ondelete="SET NULL"), nullable=True
+    )
+    worker_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # When this attempt was queued: created_at for the first, the Retry
+    # for a later one. The queue limit is measured from it.
+    queued_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # applied | discarded | replaced | expired, and when.
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('documents', 'documents_with_research')",
+            name="ck_baseline_generate_job_kind",
+        ),
+        CheckConstraint(
+            "status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled', "
+            "'applied', 'discarded', 'replaced', 'expired')",
+            name="ck_baseline_generate_job_status",
+        ),
+        Index(
+            "uq_baseline_generate_job_one_open_per_tool",
+            "product_key",
+            unique=True,
+            postgresql_where=text("status IN ('queued', 'running')"),
+        ),
+        Index("ix_baseline_generate_job_status_queued_at", "status", "queued_at"),
+    )
+
+
 class SprsSubmission(Base):
     """Record of a human action in SPRS (the DoD's own scoring system) --
     what was actually FILED, never to be confused with what
