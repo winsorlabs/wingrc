@@ -16531,16 +16531,28 @@ durable fix is a convention in the guides, not this cleanup
 |---|---|---|---|
 | `/home/wladmin/dev/wingrc/.env` | the live secrets | names only | kept: it is the deployment's |
 | `/var/lib/wingrc-snapshots/wingrc/` | live snapshots: database dumps with password hashes, encrypted connector credentials, and objects. No Fernet key (by design) | no (`10001`, 700) | kept: the 14-set rotation |
-| docker volume `wingrc_backend_backups` | per the 2026-09-29 record, `/backups/pre-cutover-20260929T141914Z.dump`: a full database dump from before the RLS cutover | no (contents not read through docker) | **open: Jarrod to decide.** It is the cutover's second way back, as the `.env` copy was, and is superseded by the snapshots |
+| docker volume `wingrc_backend_backups` | **nothing.** This row said, from the 2026-09-29 record, that it held `/backups/pre-cutover-20260929T141914Z.dump`. That dump was one of the 20 deleted from this volume on 2026-10-09 (item S's history, below). The row was copied from the older record without reading the volume | **yes, 2026-12-02**: `ls -lan /backups` as the backend container's own user (uid 10001, who owns the directory), so no permission bypassed. Empty | **closed: nothing to delete.** The volume stays: compose declares it and mounts it at `/backups`, and `reset-dev`'s backup still writes there |
 | `/var/lib/wingrc-snapshots/wingrc_verify_s3a/` | a bench snapshot set from 2026-11-23 | no (`10001`, 700) | **removed 2026-12-02** by `scripts/bench-cleanup.sh` (Jarrod, sudo) |
-| `/var/lib/wingrc-snapshots/s3a/` and `s3b/` | the same benches' sets, from projects named `s3a` and `s3b`. Whether they were made from a copy of live data is not known | no (`10001`, 700) | **open, Jarrod (sudo).** This row said bench-cleanup covers them, and it does not: it removes only `wingrc_verify_*`. Since 2026-12-02 it lists them as not handled |
+| `/var/lib/wingrc-snapshots/s3a/` and `s3b/` | the same benches' sets, from projects named `s3a` and `s3b`. Whether they were made from a copy of live data is not known | no (`10001`, 700) | **removed 2026-12-02 by Jarrod (sudo).** This row had said bench-cleanup covers them; it removes only `wingrc_verify_*`, and since 2026-12-02 lists the rest as not handled. Checked afterwards by `claude`: `wingrc` is the only entry in `/var/lib/wingrc-snapshots/` |
 | `/home/claude/bench/s3a/`, `s3b/` and `s3c/`, each `.bench/snapshots/` | the same benches' snapshot directories | no (`10001`, 700) | **removed 2026-12-02**: handed back by bench-cleanup (Jarrod), then removed by `claude` with the other 271 handed-back entries |
-| docker volumes `s3a_minio_data` and `s3b_minio_data` (0 B each), and two anonymous volumes (`568e42d8…`, 18.5 kB; `8605198b…`, 14.3 kB), all 2026-11-23 | bench object stores | no | **open.** This row said bench-cleanup covers them; it removes no volume. Since 2026-12-02 it lists every unused volume as not handled |
-| three anonymous volumes (`0b33668a…`, `0fea6663…`, `af36bc50…`, about 40 MB each), 2026-12-01 21:27-21:28 | `claude`'s throwaway `postgres:18` containers (`conv_test_pg`) from checking the `--env-file` pattern, removed with `docker rm -f` and no `-v`. An empty test cluster with a throwaway password, no live data | no | **open: not in this table until 2026-12-02.** `claude`'s to remove; the attempt was refused by the session's permission check, so it waits for Jarrod's say |
+| docker volumes `s3a_minio_data` and `s3b_minio_data` (0 B each), and two anonymous volumes (`568e42d8…`, 18.5 kB; `8605198b…`, 14.3 kB), all 2026-11-23 | bench object stores | no | **removed 2026-12-02 by Jarrod.** This row had said bench-cleanup covers them; it removes no volume, and since 2026-12-02 lists every unused volume as not handled |
+| three anonymous volumes (`0b33668a…`, `0fea6663…`, `af36bc50…`, about 40 MB each), 2026-12-01 21:27-21:28 | `claude`'s throwaway `postgres:18` containers (`conv_test_pg`) from checking the `--env-file` pattern, removed with `docker rm -f` and no `-v`. An empty test cluster with a throwaway password, no live data | no | **removed 2026-12-02 by Jarrod.** Not in this table until that day. They were `claude`'s to remove, but the session's permission check refused the attempt |
 | 15 bench `.env` files under `/home/claude/bench/` | throwaway secrets generated per bench; no live value (compared); no stack or volume of theirs remains except the `s3` ones above | names only | with the bench directories |
 | `/home/wladmin/.bash_history` | Postgres credentials for a throwaway test container (`wingrc_test_pg`), not live's (Jarrod's MATCH/nomatch check: nomatch) | by Jarrod | **cleared 2026-12-01** (Jarrod) |
 | `/home/wladmin/.docker/`, `.ssh/`, `.local/`, `.cache/`, `.claude/sessions/` | not known | no (wladmin, 700) | Jarrod to look; `.docker/config.json` is where a registry login would sit |
-| `/root` (history, crontab with the snapshot line) | not known | no | **Jarrod to check `.bash_history`** and report the count of secret-shaped lines |
+| `/root` (history, crontab with the snapshot line) | `.bash_history`: 0 secret-shaped lines (Jarrod's count, 2026-12-02) | by Jarrod | **history closed.** The rest of `/root` was not looked at |
+
+**The host cleanup is closed (2026-12-02).** Read on the host by
+`claude` after Jarrod's removals, not taken from his report:
+- `/var/lib/wingrc-snapshots/` holds only `wingrc`, live's own.
+- The host has five Docker volumes: live's `wingrc_db_data`,
+  `wingrc_minio_data`, `wingrc_certs` and `wingrc_backend_backups`, and
+  `trivy-cache`.
+- `trivy-cache` is the only one no container uses. It is kept, because
+  `deploy.sh`'s image scan mounts it.
+
+The one row still open above is wladmin's directories, Jarrod's to look
+at.
 
 `/home/wladmin/.claude/file-history/` held two old file versions with a
 password-bearing URL. Neither matches a live value. They are wladmin's
