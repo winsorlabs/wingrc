@@ -254,7 +254,7 @@ def test_the_worker_runs_it_to_a_result_the_screen_reads_back(admin_client, db_s
         outcomes = run_worker(db_session, storage)
     assert outcomes == [{"job": job_id, "outcome": "succeeded"}]
     job = _get(admin_client, job_id)
-    assert job["status"] == "succeeded"
+    assert job["status"] == "succeeded", job["error"]
     assert job["steps_done"] == 1 and job["step_label"] is None
     assert "gen-tool" in job["result"]["yaml"]
     assert job["result"]["product"]["ai_generated_model"] == "anthropic:stub-model"
@@ -286,12 +286,12 @@ def test_a_second_generate_for_the_same_tool_is_refused_naming_the_first(
 @pytest.mark.integration
 def test_the_database_holds_one_open_generate_per_tool(db_session):
     """Not the route's check: two inserts at once must not both get in."""
+    nested = db_session.begin_nested()
     for _ in range(2):
         db_session.add(BaselineGenerateJob(
             kind="documents", product_key="race-tool", status="queued",
             params={}, inputs=[], steps_total=1, steps_done=0, attempts=[],
         ))
-    nested = db_session.begin_nested()
     with pytest.raises(IntegrityError, match="uq_baseline_generate_job_one_open_per_tool"):
         db_session.flush()
     nested.rollback()
@@ -388,7 +388,7 @@ def test_a_failure_names_its_step_and_retry_resumes_without_paying_twice(
         run_worker(db_session, storage)
     assert len(again.timeouts) == 1, "only the call that failed is made again"
     job = _get(admin_client, job_id)
-    assert job["status"] == "succeeded"
+    assert job["status"] == "succeeded", job["error"]
     assert job["result"]["research"]["pages_included"] == 2
     assert [a["failed_step"] for a in job["attempts"]] == ["Web page 2 of 2"]
     assert not job["inputs_kept"], "a research generate's inputs go when it succeeds"
@@ -471,7 +471,9 @@ def test_apply_attaches_the_inputs_as_the_tools_documents_and_deletes_the_copies
     with p1, p2:
         job_id = _start(admin_client, key="gen-apply").json()["id"]
         run_worker(db_session, storage)
-    data = _yaml.safe_load(_get(admin_client, job_id)["result"]["yaml"])
+    done = _get(admin_client, job_id)
+    assert done["status"] == "succeeded", done["error"]
+    data = _yaml.safe_load(done["result"]["yaml"])
     for c in data["controls"]:
         c["coverage_basis"] = "customer_system"
     r = admin_client.post(
@@ -507,7 +509,9 @@ def test_apply_refuses_a_generate_made_for_another_tool(admin_client, db_session
     with p1, p2:
         job_id = _start(admin_client, key="gen-one").json()["id"]
         run_worker(db_session, storage)
-    data = _yaml.safe_load(_get(admin_client, job_id)["result"]["yaml"])
+    done = _get(admin_client, job_id)
+    assert done["status"] == "succeeded", done["error"]
+    data = _yaml.safe_load(done["result"]["yaml"])
     data["product"]["key"] = "gen-two"
     for c in data["controls"]:
         c["coverage_basis"] = "customer_system"

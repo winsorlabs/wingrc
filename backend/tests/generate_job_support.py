@@ -105,11 +105,14 @@ class Generated:
     @property
     def status_code(self) -> int:
         """The post's own status when it was refused; 200 when the job
-        succeeded; the job's status otherwise, as a string, so a test
-        cannot mistake a failed job for a refusal."""
+        succeeded; otherwise the job's status and error, as a string, so a
+        test cannot mistake a failed job for a refusal, and a failure says
+        why."""
         if self.post.status_code != 202:
             return self.post.status_code
-        return 200 if self.job["status"] == "succeeded" else self.job["status"]
+        if self.job["status"] == "succeeded":
+            return 200
+        return f"{self.job['status']}: {self.job['error']}"
 
     def json(self) -> dict:
         if self.post.status_code != 202:
