@@ -18157,6 +18157,15 @@ generate body is shown to need none (`tests/generate_job_support.py`).
 - `tests/test_slow_calls_hold_no_connection.py` now holds that the worker
   holds no pool connection through a generate's model call. Before, it
   held that the route did.
+- **Found on the bench: the worker ended with a read transaction open.**
+  The final assembly read the catalog and footprint in the worker's main
+  session, and the result was then written in a short session of its own.
+  In the suite, which runs both on one connection, closing the main
+  session rolled back the write, and the next worker recorded the job as
+  killed at "Checking the result". In production they are separate
+  connections, and the real worker run succeeded. The fix is right
+  either way: the read transaction is committed before the result is
+  written.
 - **Not measured:** the worker's memory with a real generate in it (the
   compose comment's 450 MiB is the backend's figure for the same calls).
   Not yet run: a real model call through the worker. The bench used a
