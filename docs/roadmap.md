@@ -14010,19 +14010,38 @@ throwaway self-signed certificate.
   `libcrypto3` `3.5.9-r1`, fixed in `-r2`. The Trivy database moved
   between the two scans; the image did not. Unlike libxml2, nginx
   links OpenSSL and uses it on every TLS connection. So reachability
-  cannot be dismissed the way the brotli CRITICAL was. Not assessed
-  yet: it is below CRITICAL, and what the CVE needs in order to be
-  triggered has not been read. It is the first case for the register
-  below.
+  cannot be dismissed the way the brotli CRITICAL was. What the CVE
+  needs in order to be triggered has not been read. A fix exists
+  upstream and this image has not taken it, so under the register's
+  gate below it is the register's first entry, HIGH or not.
 - **Tracking.** The disposition is now written down, but no process
   produced it: Jarrod asked. A customer asking "how do you track
   vulnerabilities in what you deploy" still gets the deploy output, plus
-  this entry. Proposed, not built: a register of every CRITICAL, each
-  with a disposition of *fixed*, *not reachable (reason)* or *accepted
-  (by whom, when, reopens if)*. `deploy.sh` would flag any CRITICAL the
-  register does not name, and any whose `FixedVersion` is set, meaning
-  a fix exists and moving the pin would take it. This is the previous
-  entry's "who looks, and when", given a shape.
+  this entry. Proposed, not built: a register.
+  - **What puts a finding in it: a fix exists and we have not taken
+    it** (Jarrod, 2026-12-02), whatever its severity. Trivy's
+    `FixedVersion` is set, and the installed version is not it. The
+    first draft (2026-12-01) gated on CRITICAL. This entry's own two
+    findings show why that was the wrong gate:
+    - the brotli CRITICAL is in a module that never loads;
+    - CVE-2026-124709 is a HIGH in the TLS library nginx uses on every
+      connection, and `-r2` fixes it.
+
+    The HIGH is the one to act on. A severity gate would have shown
+    the CRITICAL and kept quiet about the HIGH.
+  - **Severity is recorded, not used as the trigger.** It stays on
+    each entry, as Trivy reports it, so the register can still be read
+    by severity.
+  - **Each entry's disposition:**
+    - *taken* (the version that took it);
+    - *not reachable* (the reason);
+    - *accepted* (by whom, when, and what reopens it).
+  - **`deploy.sh` would flag** any finding with a fix available that
+    the register does not name.
+  - **A finding with no fix available** is not a register entry. It
+    joins when Trivy reports a `FixedVersion`.
+
+  This is the previous entry's "who looks, and when", given a shape.
 
 ### V.2. Red and green text and fills pass AA contrast -- found in V.1
 
@@ -17969,6 +17988,12 @@ than rediscovering it.
 
 ### The with-research generate timed out at 60 s on live -- found 2026-12-01, branch `long-route-window`
 
+**Not fixed: #154 moved the failure from 60 s to 300 s.** On the
+2026-12-02 measurement below, a run with about six pages or fewer now
+finishes. A longer run still gets a 504, at 300 s instead of 60 s; ten
+pages needs about 408 s. Until the generate is a background job, do not
+read anything here as "generates work".
+
 **The defect.** nginx's 300 s window was an exact-match location,
 `location = /api/admin/products/import/from-documents`. Three other routes
 wait on something outside the database and fell through to `location
@@ -18007,7 +18032,7 @@ nginx's own log named each 504 `upstream timed out ... while reading
 response header from upstream`. The containers and network were removed
 (counted 0 and 0), and so were the bench clone and image.
 
-**The fix, for the class.**
+**What #154 changed, for the class: the window, not the generate.**
 - **nginx:** the window is now a prefix, `location /api/admin/products/`.
   It covers all four routes and leaves the rest of `/api/` at 60 s. The
   `/api/orgs` row shows that: it still gets a 504 at 60 s.
@@ -18031,18 +18056,56 @@ response header from upstream`. The containers and network were removed
   for up to five minutes, not one. Those routes are msp_admin or
   consultant_admin only, and few. Exact matches would avoid this, but
   they cannot reach a path with an id in it.
+- **Deployed 2026-12-02** (#154, `403cfa7`, snapshot `20261202T182356Z`
+  first, `deploy exit 0`; nginx scan CRITICAL 0). The same stub repro
+  was then run against live's new nginx image (`27c3873c9100`). All
+  four routes returned 200 at 75.0 s, and `/api/orgs` returned 504 at
+  60.0 s. Cleanup counted 0 containers and 0 networks.
 
 **300 s does not hold a with-research generate, and is not raised to fit.**
-That route makes the document's model call (154 s on live, one document)
-and then one call per approved page, in sequence: up to
-`MAX_PAGES_PER_RUN = 10`, each up to 8,192 output tokens. That is an
-estimate from the code, not a measurement. 154 s leaves 146 s of the
-window for every page call. The window therefore stops a 504 at 60 s; it
-does not make the route finish. The way out is the generate as a
-background job ("Where this is going", in the next entry), not a larger
-number. T.2's recommendation pass adds per-row reasoning and citations
-to the same request, so T.2 is what forces that job (Tool Import T.2,
-2026-12-01).
+That route makes the document's model call and then one call per
+approved page, in sequence, up to `MAX_PAGES_PER_RUN = 10`.
+
+**Measured on live, 2026-12-02**, with live's key and model
+(`anthropic:claude-sonnet-4-6`), on RocketCyber's CRM, the one product
+with a CRM document stored:
+
+| Call | Time | In | Out |
+|---|---|---|---|
+| suggest-urls (its own request) | 11.7 s, then 10.7 s | 61 chars | about 2,000 chars |
+| the document (in the generate) | **66.2 s** | 19,542 chars | 16,253 chars |
+| one page (in the generate) | **34.2 s** | 11,681 chars | 7,949 chars |
+
+- **How it was timed.** Not from the route's log: live has never run a
+  with-research generate. It holds no `web_research` documents, and the
+  backend's log since #153's restart has no generate in it. A run
+  through the route needs `research/fetch` to store pages first, which
+  writes rows, and an admin's session. Instead, the same functions the
+  routes call (`suggest_documentation_urls`, `fetch_url_safely`,
+  `extract_web_text`, `ingest_document`, `ingest_web_page`) ran inside
+  live's backend container, with each model call timed. Nothing was
+  written: no row, no stored object, no audit row. The script is
+  `.scratch/time_research.py`, kept outside the repo.
+- **What it means for the window.** The document took 66 s, and each
+  page adds about 34 s. So 300 s holds about six pages. Ten pages needs
+  about 408 s. That total is extrapolated from one page call; only the
+  two calls above were measured. On 2026-11-19 a different document
+  took 154 s. That leaves room for about four pages. The document call
+  alone varies by more than 2x with its input, so no fixed window fits
+  every run.
+- **The research step rarely finds a page.** Across two
+  `suggest-urls` runs the model proposed 16 URLs. One fetched (11,631
+  characters). The others answered 404, did not resolve, or reset the
+  connection. So a with-research run today mostly has no pages, and
+  then it is a plain generate. That is a separate problem, recorded
+  here and not addressed.
+
+The window therefore stops a 504 at 60 s; it does not make the route
+finish. The way out is the generate as a background job ("Where this
+is going", in the next entry), not a larger number. T.2's
+recommendation pass adds per-row reasoning and citations to the
+document call, so T.2 cannot ship before that job (Jarrod agreed,
+2026-12-02).
 
 ### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
 
@@ -18496,7 +18559,56 @@ claims to check.
 `tests/test_ci_wait.py` feeds it a run for another commit and the
 skipped-image case. Its first use was `upload-body-limit`'s `9d25756`.
 
-### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19
+### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
+
+**T.2's two pure checks built (2026-12-02, branch `t2-citation-check`);
+the rest of T.2 waits for the generate as a background job.** Jarrod
+agreed the order on 2026-12-02. The with-research measurement ("The
+with-research generate timed out at 60 s on live") showed the generate
+already overruns 300 s, and T.2 adds to the document call. Two parts do
+not depend on how the generate runs, so they came first. Both are in
+`app/recommendation_check.py`, with no database, model or clock:
+- **Citation verification.** A citation counts only when the code finds
+  its quote in the text of the source it names. Both sides are
+  normalised first:
+  - NFKC, which unfolds PDF ligatures and non-breaking spaces;
+  - case;
+  - quotation marks and apostrophes, removed;
+  - dashes, to `-`;
+  - soft hyphens and zero-width characters, removed;
+  - whitespace and line breaks, collapsed;
+  - each fragment's edge punctuation, dropped.
+
+  An ellipsis splits a quote into fragments. They must be found in
+  order, at most 300 characters apart, each at least 20 characters.
+  Nothing normalised can make an absent passage present. A word
+  hyphenated across a PDF line break is not rejoined, and comes back
+  unverified.
+
+  **The fabricated-quote test** cites the CRM with a sentence it does
+  not contain. The citation comes back `not_found`, and the row lands
+  in H2. An unverified citation counts as no source because `held_back`
+  reads only verified citations. A test checks that the two rules
+  compose: one fabricated citation and one real one is not H2.
+- **The held-back list, H1 to H8,** each with its sentence
+  (`HELD_BACK_REASONS`). Each reason has a test that names it, and H5
+  has its own. Removing any reason from the code turned its test red,
+  and so did making every quote "found".
+- **The model's label is a claim, not a verified fact.** Each citation
+  keeps the model's label (the customer's systems, or the vendor's own
+  platform) as `claimed_label`, beside the verified flag and never
+  folded into it. The code can check that a passage exists, not what
+  it is about. So H3, the only reader of the label, catches a model
+  that contradicts itself and nothing more. A model that mislabels a
+  vendor-platform passage escapes it. What keeps such a row from being
+  credited in bulk is that no coverage basis is ever bulk-accepted,
+  not H3.
+- **Not built yet:**
+  - the model's prompt and the recommendation call;
+  - the `baseline_recommendation` record and its queries, which take
+    the org rule (WR001);
+  - the table's column;
+  - the nothing-writes test across a full pass.
 
 **T.1 built (2026-11-19, branch `tool-import-t1`), awaiting Jarrod's
 walk.** In the order the plan gives: the legend; the tool's fields in
