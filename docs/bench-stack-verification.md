@@ -296,9 +296,21 @@ Rather than a list after each cycle, Jarrod runs one command on
 wl-util-1, from live's checkout once it carries the script:
 
 ```bash
-scripts/bench-cleanup.sh --dry-run     # lists what it would do; no sudo needed
-sudo scripts/bench-cleanup.sh          # does it
+sudo scripts/bench-cleanup.sh --dry-run   # the plan: every path, nothing done
+sudo scripts/bench-cleanup.sh             # the same plan, acted on
 ```
+
+**The dry run needs sudo too, and refuses without it** (2026-12-02). Until
+then this guide said it needed none. Run as wladmin it could not traverse
+`/home/claude` (750), so it saw no bench home at all and printed "1 to act
+on, 0 skipped". The sudo run that followed did 275. A dry run is the thing
+trusted before acting, so both runs now build one plan the same way, and
+when any path in scope cannot be read, neither prints a plan or acts.
+Instead each prints `NO PLAN` with the paths it could not read, and exits
+3. `tests/test_bench_cleanup.py` holds that for a bench home behind a
+directory the runner cannot enter (this case), an unreadable directory
+inside it, and a snapshot root it cannot list, each for both runs. Against
+the old script those tests fail.
 
 It covers two places, and nothing else:
 
@@ -311,6 +323,28 @@ The first dry run, 2026-11-24, listed 274 entries: 1 under `/var/lib`,
 and 273 under the bench home, 4 of them uid 10001's (two snapshot
 directories, and two output folders of 2026-11-12's bench) and 269
 root's, from benches dated 2026-09-16 to 2026-11-19.
+
+**The first sudo run, 2026-12-02 (Jarrod),** removed 1 directory and
+handed 274 entries back. `claude` then removed all 274, read back from
+the run's chown time: 32 `node_modules`, 29 `dist`, logs and build
+output, and the three `s3{a,b,c}/.bench/snapshots`. The bench home went
+from 4.05 GB to 0.97 GB. Afterwards `claude` checked both places, and
+`find` reported no errors: nothing under the bench home is anyone's but
+`claude`'s, and there is no `wingrc_verify_*`.
+
+**What it does not handle, and says so at the end of every run:**
+- **Docker volumes.** It removes none. It lists every volume no
+  container uses, under "not handled here".
+- **Any entry under `/var/lib/wingrc-snapshots` other than live's
+  `wingrc` and `wingrc_verify_*`.** The 2026-11-23 storage-account
+  benches were projects named `s3a` and `s3b`, not `wingrc_verify_*`.
+  Their directories there are outside the script's rule, and it lists
+  them.
+
+So "bench-cleanup is clean" means its two places are clear, not that the
+host is. A bench's own volumes are `claude`'s to remove when the bench
+ends: `docker compose down -v`, and compare the whole `docker volume ls`
+before and after (above).
 
 It skips anything a running container mounts, so a bench still running
 is left alone, and it never follows a symlink. It is not a boundary
