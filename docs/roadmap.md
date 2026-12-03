@@ -1,7 +1,13 @@
 # WinGRC Roadmap
 
-Planned features in build sequence. Items marked **Done** are shipped and tested.
-Items without a status are planned but not yet started.
+**Planned holds only what is outstanding; Done holds what is finished**
+(Jarrod, 2026-12-03). An entry is finished when everything it names is
+built, deployed and walked, or closed by a decision. It then moves from
+Planned to Done in the PR that finishes it, as part of landing the slice,
+not in a later sweep. Until that day 42 of Planned's 80 entries were
+finished and recorded in place. A partly finished entry stays in Planned,
+and its first lines say what is still open. The order of work is under
+Sequencing, at the end.
 
 **Who decided, from 2026-11-17.** Entries before 2026-11-17 may credit
 Jarrod with reasoning that came from the brief, the advisor's notes Jarrod
@@ -3994,6 +4000,6122 @@ permission, not of capability. No decision already taken changes.
   session testing the ingestion tool against his real Datto RMM document.
 
 ---
+
+### Moved from Planned, 2026-12-03 (Jarrod)
+
+**These 42 entries were finished but still stood in Planned,** which made
+Planned roughly half history. They moved here in the order they stood
+there, text unchanged. So a positional word inside one ("above",
+"below", "the previous entry", "next") refers to where it stood in
+Planned, which may now be the other section: find the entry it means by
+its quoted title. From now on an entry moves in the PR that finishes it
+(this file's opening paragraph, and CLAUDE.md's landing order).
+
+### P. Baseline versioning ✅ DONE (2026-09-17)
+
+Added 2026-09-11, flagged by the G.9 Tools baseline-library screen
+(`docs/PLAN-gui-restructure.md`'s G.9 section) but **predates that
+screen** — it is `seed_baselines`'s own long-standing gap, only made more
+reachable once a runtime admin action could trigger it, not something
+this screen introduced.
+
+**The problem:** `seed_baselines` upserted `Product`/`BaselineControl`/
+`BaselineEvidenceSpec` rows by key. Editing `baselines/rocketcyber.yaml`
+and re-seeding (via the CLI, or via G.9's import screen) retroactively
+changed the compliance claims of every tenant that already activated that
+product — their `control_state` was set under the *old* mapping, and the
+justification for it was silently replaced under them, with no record
+that anything changed. This was the same class of problem this codebase
+already refuses to allow elsewhere: `sprs_snapshot` is never
+retroactively rewritten, the audit log is append-only, bundle exports are
+point-in-time snapshots.
+
+**§0 — observed today-behavior, established on a bench stack before
+designing anything:** activating a product, collecting evidence to
+`met`, then editing that product's baseline and re-applying left the
+tenant's `control_state` completely undisturbed (the write path never
+touched existing rows at all) — the danger wasn't "your `met` status
+flips," it was invisible: the *justification text* behind an unrelated
+already-`met` status could change out from under the assessment with no
+record, and — the worse case, confirmed below — a removed control simply
+kept being honored forever with zero indication anything was wrong.
+
+**§1 bug, confirmed and fixed:** `seed_baselines`/`_seed_product` upserted
+`BaselineControl` by `(product_id, control_id)` and never deleted an
+unmatched row; `baseline_import.py`'s `ControlChange.change_type` had no
+`"removed"` value, so the dry-run preview couldn't even show it. Dropping
+a control from a baseline (vendor CRM corrected, or a reviewer deleting a
+fabricated AI-ingested row) was a **total no-op** — the old row stayed
+live and the magic loop kept honoring it, with the UI reporting a clean
+apply. Fixed by the same versioning change below: a control absent from a
+new import simply has no row in the new version. Regression-tested
+end-to-end in `test_admin_products.py::
+test_dropped_control_is_shown_removed_excluded_from_new_activations_and_orphans_nothing`.
+
+**Option 1 (immutable baseline versions) chosen.** Option 3 (warn-only)
+was rejected for the reason flagged when this item was written: G.9's
+affected-org-count made the risk *visible*, which was correct as a first
+step, but a warning on an action that had become a routine weekly
+workflow (edit-after-import, re-runnable AI ingestion) is a warning
+reviewers learn to click past — it doesn't answer "what did version N
+actually claim," which is the question that matters months later.
+Option 2 (implicit pinning by timestamp/hash) was rejected for the reason
+already written here: it's option 1 with the versioning made implicit
+instead of a first-class, queryable table — harder to answer "which
+tenants are on which version" from, and this project's whole convention
+(`sprs_snapshot`, `audit_log`, `control_state_history`) is durable,
+explicit records, not derived-on-read state.
+
+The footprint matched this entry's own description, not materially
+larger: new `ProductBaselineVersion` table (`product_id`,
+`version_number` — no redundant "what changed" column; that answer lives
+in `audit_log`'s existing `product.import` action, whose `after_value`
+now carries `version_number`/`version_created`/`removed_controls`, per
+this item's own §3 instruction not to invent a parallel record);
+`Product.current_version_id`; `OrgProduct.baseline_version_id` (the pin);
+`BaselineControl.baseline_version_id` (NOT NULL, new unique constraint on
+`(baseline_version_id, control_id)` replacing the old per-product one).
+`seeds/baselines.py`/`baseline_import.py` rewritten so a reimport diffs
+against the *current* version's content and, only if anything actually
+differs, creates an entirely fresh version with new
+`BaselineControl`/`BaselineEvidenceSpec` rows (new UUIDs) — the previous
+version's rows are never mutated or deleted again. A no-op reimport
+(byte-identical content) is now a true no-op, including leaving
+`is_published` untouched — previously every reimport unconditionally
+forced `is_published → False` regardless of whether anything changed.
+`engine.py` gained `move_org_product_version` (below) and had `_run_loop`/
+`activate_org_product` updated to resolve `BaselineControl` by the
+pinned/target version, never by bare `product_id`. Two migrations:
+`0054_baseline_versioning` (schema + backfill) and `0055_footprint_version`
+(extends `auth.product_deployment_footprint()` with per-org
+`version_number`, since "which tenants are on which version" needs an
+answer from the UI).
+
+**A design assumption worth recording:** `bundle_service.py` needed *zero*
+changes. It already resolves baseline data exclusively through
+`ControlStateContributor.baseline_control_id` — never through bare
+`product_id` — so once `BaselineControl` rows stopped being mutated in
+place, point-in-time bundle correctness fell out for free. In practice
+today's bundle only renders `Product.name`/`key` (deliberately
+un-versioned identity, not a claim) through that join, not baseline free
+text (`provider_contribution`/`customer_action`/`note` are Tools-library-
+admin-only today) — so this is currently a correctness property of the
+*mechanism*, verified by reading and by the reimport tests below, rather
+than something with its own bundle-diff test. It matters the moment a
+future slice renders that text into the SSP (a plausible near-term
+addition per this file's own layer-5 description) — the join is already
+safe for that.
+
+**`ControlStateContributor` docstring correction (§0's own requirement):**
+its pre-existing docstring argued `baseline_control_id` should resolve
+*live* text because "if that baseline_control's own text is edited later
+... this row's explanation should reflect the live text, not a stale
+snapshot." That reasoning predates versioning and is now wrong about what
+"edited later" means: `BaselineControl` rows are immutable once created,
+so there is no live-edit case left for that join to resolve against — it
+was always going to show the text as it was at the version the pinning
+`OrgProduct.baseline_version_id` names. Corrected in place in
+`models.py`, not deleted, so the reasoning error is visible rather than
+silently replaced.
+
+**Publishing stays per-product, not per-version** — an explicit decision,
+not left implied per §4's instruction. There is no workflow in this app
+for two versions to be independently published at once: a reimport always
+targets a brand-new current version and (when it actually changes
+anything) already forces `is_published → False`, exactly as before.
+`Product.is_published` is unchanged as a column and unchanged in meaning;
+`Product.current_version_id` is the new "which version would a fresh
+activation use" pointer it now gates.
+
+**Version-move semantics** (`engine.py:move_org_product_version`, wired
+at `POST /orgs/{org_id}/assessments/{assessment_id}/products/{product_id}/move-version`):
+a deliberate, explicit, per-tenant action — never automatic on import.
+Diffs the org's currently-pinned version against the target version
+per objective: newly-covered objectives get a contributor added exactly
+like a first activation (`pending_evidence` or whatever
+`contributor_added_status` says); objectives whose coverage was dropped
+lose their contributor and land in `needs_review` (responsibility
+recomputed from any surviving contributor, same precedent
+`deactivate_org_product` already established); objectives whose
+classification changed have their contributor repointed at the new
+version's row and land in `needs_review`; objectives unchanged between
+the two versions are left completely untouched, including which specific
+(immutable) `BaselineControl` row their contributor points at. Unlike
+deactivation, evidence is never archived — evidence already collected
+survives a version move. New evidence specs the target version introduces
+are fanned into tasks via the same dedup path activation uses (factored
+out as `_fanout_evidence_tasks`, shared by both). Every touched objective
+gets a `control_state_history` row and a `control_state.update` audit
+entry; the move itself gets one `org_product.baseline_version_move` audit
+entry naming both version numbers. SPRS recomputes at the end. 12 tests in
+`test_baseline_version_move.py` cover gained/lost/changed/unchanged
+objectives, evidence survival, the audit/history trail, SPRS regression,
+and the three rejection paths (same version, inactive `OrgProduct`,
+version belonging to a different product).
+
+**Non-negotiables, verified:**
+- **Existing assessments unchanged**: migration 0054 backfills every
+  existing `Product` to version 1 and pins every existing `OrgProduct` to
+  it, verified against wl-util-1's real data (not just an empty test DB)
+  by restoring a `pg_dump` of the live database into an isolated copy,
+  running the migration, and diffing counts: 4 products → 4
+  `product_baseline_version` rows, all 103 `baseline_control` rows
+  versioned, both `org_product` rows pinned, zero orphaned
+  `control_state_contributor` rows.
+- **SPRS unaffected**: the same real-data copy's two assessments scored
+  −199 and −204 before the migration; identical after, both as the stored
+  column value and as a fresh `recompute_sprs()` call.
+- **"Which tenants are on which version" answerable from the UI**:
+  `GET /admin/products/{id}/footprint` now returns `version_number` per
+  org (verified against the real-data copy: Acme MSP shows `version 1`
+  for both RocketCyber and DattoRMM); `GET /admin/products/{id}/versions`
+  lists every version; `ToolDetailPanel.tsx`/`ToolsLibraryPanel.tsx`/
+  `ProductCard.tsx` render all of it, including a "Move to vN" action on
+  the assessment board's product card when an org's pin is behind the
+  product's current version.
+
+**Landed:** bench-verified on an isolated wl-util-1 Docker Compose project
+(1292 backend tests, ruff clean, 139 frontend tests, `tsc -b` clean, `vite
+build` clean) per `docs/bench-stack-verification.md`, merged to `main`
+(`fb23b453b5`), deployed to `dev.wingrc.us` with a pre-flight `pg_dump`
+backup (`/backups/pre-baseline-versioning-20260917_194732.dump` in the
+`backend_backups` volume) per `docs/deployment.md`'s `--no-deps` sequence,
+and re-verified against the real post-deploy database (SPRS scores
+identical, counts as above).
+
+### Workbook importer: scope, and the shared natural key (2026-10-09)
+
+Check 3 of the Lists follow-up deploy ("import Jarrod's real workbook")
+**passed as a dry run; the apply is deferred to L.1.** The dry run proved
+what the check existed for:
+
+- `CUI` resolved to `CUI Asset`.
+- `[PLACEHOLDER - reason]` cells survived verbatim.
+- No alias row warning appeared, because live predated that fix.
+
+It wrote nothing. The apply was not run because the dry run showed it
+would have created duplicates:
+
+- WL-DT26 under its placeholder serial, because Liongard keyed it by
+  hostname.
+- Jarrod by name, because Liongard keyed him by email.
+- 32 malformed "persons" from a multi-section users tab.
+
+**Missing rows are never acted on:** every apply path writes NEW/CHANGED
+only. The real WL-DT26 and Jarrod would have survived beside their
+duplicates, not been replaced.
+
+**Scope:** the workbook importer reads the Authorized-Entities *sample*
+shape, one header per tab. Jarrod's real 44-workbook library follows a
+richer convention (`docs/PLAN-list-library.md` §3) and needs L.1's
+importer. The two importers should converge, not coexist. Multi-section
+tabs are deliberately not taught to this one: §2a of that plan explains why
+`3.1.1a`'s rows are accounts, not people.
+
+**Next slice:** one natural-key derivation shared by both importers
+(placeholder serial → hostname fallback; email before name for people,
+with a name-keyed row surfaced as a possible match, never auto-merged), and
+source precedence on CHANGED rows (a connector-supplied field is reported
+as a conflict, never overwritten by a workbook).
+
+### S. Local snapshots and an exercised restore (built and bench-verified 2026-11-01, alarm and partial writes 2026-11-02; on live 2026-11-03, first live restore test the same day)
+
+**Status: on live since 2026-11-03, and restored from there once, with
+Jarrod watching (below).** Deployed at `d0e040a` on Jarrod's go-ahead. The first two
+snapshots were taken by hand that night, one by Jarrod and one by Claude
+(`20261103T025845Z`, `20261103T030437Z`), and `/health` read `ok`. The
+schedule is a line in a crontab (`17 3 * * *`, host time UTC), installed
+by Jarrod. Its first run is seen as `20261103T031703Z`, the third
+snapshot.
+
+**The crontab was root's, not `wladmin`'s (found 2026-11-18, on Jarrod's
+walk).** This entry and `docs/deployment.md` said `wladmin`'s from
+2026-11-03 to 2026-11-18.
+- **How:** Jarrod added the line while `su`'d to root, so `crontab -e`
+  edited root's crontab.
+- **Where the log went:** `$HOME` in the line expanded to `/root`, so the
+  log is `/root/wingrc-snapshots.log`, owned by root, and the log path
+  the docs gave never existed (the carried "cron log path" walk).
+- **Nothing broke.** The job ran correctly all along.
+
+**The shape: two checks, each right about what it measured, and a third
+observation to reconcile them.**
+- **The configuration check** looked for the right thing in the wrong
+  place: `crontab -l` as `wladmin` said "no crontab for wladmin".
+- **The effect check** proved the job ran: a set every night at 03:17,
+  `/health` fresh, the rotations on 2026-11-17.
+
+Read alone, either check misleads. The configuration check says the job
+is not scheduled. The effect check says the job is scheduled as
+documented. A third observation, where the log lives, is what
+reconciled them. An effect check proves *that* something runs, not
+*where* or *as whom*.
+
+**Moved to `wladmin`'s crontab (Jarrod's decision, 2026-11-18, on
+Claude's recommendation).**
+- **What does not change.** Snapshot files are written by the
+  container's uid 10001 into a 0700 directory, whoever starts the job.
+  `wladmin` is in the `docker` group, which is root-equivalent, so the
+  job's reach through docker is the same either way.
+- **What changes:**
+  - **Root no longer runs a file others can write.** In the live
+    checkout `deploy/snapshot.sh` is owned by `claude`, group `wladmin`,
+    mode 775. Every account that can write it today is already in
+    `docker`, so nobody gained privilege through it. But a future
+    `wladmin`-group member without `docker` would have had root at the
+    next 03:17.
+  - **A bug runs with less.** The script's host-side steps (`cd`,
+    `docker compose config`, `python3`, the log write) ran as root.
+  - **The log can be read and the docs become true.** The log lands at
+    `/home/wladmin/wingrc-snapshots.log`, which `claude` can read
+    through the `wladmin` group.
+- **Order:** root's line is removed before `wladmin`'s is added, both
+  before 03:17 UTC, so no night runs twice. Root's log is copied to
+  `wladmin`'s path, so the history continues, and the original is kept
+  in place as evidence.
+
+**The staleness alarm caught a real event (2026-11-09): the first alarm
+in this product to do so.** wl-util-1 went down uncleanly at about
+02:15 UTC on 2026-11-07 and came back at 20:01 UTC on 2026-11-09. Nobody
+predicted it, and nobody was looking for it. When it came back, `/health`
+read `snapshots` `stale` at **77.3 hours** (newest `20261106T151723Z`,
+threshold 50), and msp_admin's banner was up.
+- **Why it matters.** Every reader built this fortnight was proven by a
+  deliberately broken input: the deploy gate, this age check, the scan
+  baseline, the conflict-marker step. This is the first to report
+  something true that nobody planted. The rule applied to each of them,
+  that a control needs a reader, has now paid out once instead of only
+  being argued for.
+- **How the outage was bounded.** It was read from what survives, not
+  from the system journal, which the `claude` account cannot read (as
+  `claude`, `journalctl` shows only that account's own entries):
+  - `last -x` records the 2026-11-06 13:27 boot and the next at
+    2026-11-09 20:01, with no shutdown between them.
+  - The backend's 30 s healthcheck log stops at 02:14:58 on 11-07.
+  - Postgres started with "database system was not properly shut down".
+- **What it cost.** No cron run had a host for three nights, so the
+  count stayed at 8. That is exactly the zero-run count, not a retention
+  fault.
+- **The cause: a power cut at Jarrod's home** shut down the wl-util-1 VM
+  (Jarrod, 2026-11-17). That fits what survives: a boot with no
+  shutdown before it, and Postgres reporting it was not properly shut
+  down. The journal was not read; the cause is his account of it.
+
+**The database after the crash (2026-11-09).** A clean start is not
+clean data, so this was checked, read-only:
+- **Recovery replayed 208 bytes of WAL** (`redo starts at 0/4C94A920`,
+  `redo done at 0/4C94A9F0`). The last checkpoint, at 01:32:32, was 43
+  minutes before the crash, but the database was idle: almost nothing
+  had been written since.
+- **Every table page was checksum-verified, by an operation that already
+  existed.** The reasoning, so the next person can reuse it:
+  - Data checksums are on (`SHOW data_checksums`).
+  - Postgres verifies a page's checksum each time it reads the page into
+    shared buffers, and shared buffers start empty after a reboot.
+  - The snapshot below ran `pg_dump`, which reads every row of every
+    table. So every table and toast page was read into shared buffers
+    after the restart and checked once: by the dump, or earlier by the
+    app.
+  - `pg_stat_database.checksum_failures` was 0. A crash discards those
+    counters, so the 0 covers exactly the window from 20:01, which
+    contains the dump. (`wingrc` had read 1,596 blocks against 1,142
+    table and toast pages.)
+
+  This is better evidence than most checks built on purpose, and it cost
+  nothing new. After any unclean shutdown on a host with checksums on,
+  the next snapshot is the integrity check of the tables. Read
+  `checksum_failures` after it. It does not cover indexes, and it
+  detects damaged pages, not rows that are logically wrong.
+- **0 invalid indexes** in `pg_index`.
+- **The 215 btree indexes are unverified, and that was accepted (Jarrod,
+  2026-11-09).** `amcheck` (1.5) is available but not installed, and was
+  not installed. The reasons:
+  - **The residual risk is correctness, not loss.** A corrupt btree gives
+    wrong query results, such as missing rows. It does not lose data.
+    The tables are checksum-verified, indexes are WAL-logged, and an
+    index can be rebuilt from its table at any time.
+  - **The crash was about as benign as an unclean shutdown gets:** 208
+    bytes of replay on an idle database.
+  - **Installing an extension is a schema write to live,** and a write
+    to a live database goes through an audited command or does not run.
+    An exception for a diagnostic would be a worse precedent than the
+    uncertainty it removes.
+
+  **The remedy, if a query ever returns something that looks wrong:**
+  `REINDEX` the indexes behind it. That is also a write to live, so it
+  goes through the audited path too. **No such command exists today.**
+  If an index ever needs rebuilding, writing that command is part of the
+  fix, not a prerequisite that blocks it: a REINDEX would be wanted
+  during an incident, when "the remedy is unavailable" is the wrong
+  answer. The rule's purpose is that a live write is recorded, not that
+  it can't happen.
+
+  **If index verification is ever wanted,** it arrives as an audited CLI
+  command (dry-run by default, an audit row saying why), never as an
+  exception to the rule.
+
+  **Not a way around it: running `amcheck` on a restored copy.** It
+  looks as if it resolves the tension, and it doesn't. `pg_restore`
+  rebuilds every index from its table, so a copy's indexes say nothing
+  about live's. Don't propose it.
+
+**The first run of the fixed retention (2026-11-09 20:44 UTC, by hand,
+with its output read as it ran).** The fix (#89) had reached live on
+2026-11-06, but the outage meant no run had used it. Predicted before
+the run: 8 sets on disk, so 9 kept, none rotated,
+`9 snapshot(s) kept (keep is 14)`. Observed: exactly that, with no
+`rotated out` line. Snapshot `20261109T204408Z`: 61 tables, 4329 rows,
+25 objects. It was taken by `deploy/snapshot.sh` and the backend image at
+`e3197d9`, with no keep override. `/health` then read `count` 9, `ok`,
+and the banner cleared. Log:
+`~claude/wingrc-snapshot-runs/20261109T204406Z-by-hand.log`.
+- **`20261106T151723Z` is the last set from before the crash.** No
+  restore from this host has been confirmed since the 2026-11-03 test,
+  which makes a live restore test of a pre-crash set more pressing.
+  **Restore-tested 2026-11-17, 14:37 UTC, pass,** run at `8f67ee6` at
+  Jarrod's offer, before the rotation reached it (the 11-19 nightly run,
+  after that day's deploy snapshot):
+  - schema head `0073`, as the manifest records;
+  - 61 tables, 4,279 rows;
+  - SPRS recomputed on both assessments, matching the stored score;
+  - all 13 objects named by rows fetched, 25 in the set;
+  - 3 stored credentials decrypting under `prod-wl-util-1-2026-09-11`;
+  - nothing left behind: the before and after state diff is empty.
+
+  Record: `~claude/wingrc-deploys/20261117T143722Z-restore-test-20261106T151723Z/`.
+  The data from before the unclean shutdown restores, with its objects
+  and its credentials.
+
+**Disk headroom reclaimed, with the snapshots shown untouched
+(2026-11-17, 02:12 to 02:14 UTC).** `snapshot-create` refuses when less
+than 10% of the filesystem would remain, so headroom is what protects the
+nightly snapshot. On 2026-11-12 it stood about 2 GiB above that floor,
+mostly taken by Claude's old bench images and the build cache. Jarrod
+approved removing both; volumes were not pruned.
+
+- **What ran,** as `claude` on wl-util-1: `docker rmi` of the 78
+  `wingrc_verify_*` image tags (no container, running or stopped, used
+  one), then `docker builder prune -af` (759 cache entries, 15.45 GB,
+  none in use).
+- **Disk:** 36.34 GB used of 45.62 (84%, 6.93 GB free) before; 19.11 GB
+  (45%, 24.16 GB free) after. 17.2 GB freed.
+- **The snapshots, read the same way before and after:** a `stat` of
+  every entry under `/var/lib/wingrc-snapshots` (type, size, mtime,
+  path), through a read-only mount. Both times: 927 entries, 82,898,572
+  bytes, 14 sets, oldest `20261105T031703Z`, newest `20261116T031703Z`,
+  the same listing hash, and `diff` of the two listings empty.
+- **`/health`, before and after:** snapshot `count` 14, newest
+  `20261116T031703Z`, `ok`, all components `eade513`.
+- **Also unchanged:** the five volumes (`trivy-cache` and live's four)
+  and the five live containers, with their uptimes.
+- **Where it is:** `~claude/disk_state.sh`, `~claude/disk-before.txt`,
+  `~claude/disk-after.txt`, and the two listings
+  `~claude/snaps-before.txt` and `~claude/snaps-after.txt`.
+- The pre-deploy snapshot taken next, `20261117T021450Z`, rotated out
+  `20261105T031703Z`, as keep 14 predicts. That came after the after
+  reading, so it is not part of the comparison.
+- The prune emptied the cache, so #103's deploy rebuilt every layer.
+
+**The first live restore test (2026-11-03, 14:41 UTC, Jarrod
+watching).** Run at `75fb484` as built, with a probe (#79) to show the
+rows themselves. Record:
+`~claude/wingrc-deploys/20261103T144114Z-restore-test-20261103T031703Z/`.
+
+- **The subject: two deletions Jarrod made on live that afternoon.** An
+  edit to list `3-10-1a-phys-access-own` (Acme MSP) removing its
+  `Visitor` row, at 12:39:30.65 UTC, and the asset `ASSET-0003` deleted
+  from scope, at 12:41:03.19 UTC. Both times are from live's audit log.
+- **The ordering, shown, not assumed.** Snapshot `20261103T031703Z` (the
+  first cron run) dumped the database at 03:17:03.74 and finished its
+  object copy at 03:17:04.04, by its manifest's `window`: 9 h 22 m before
+  the first deletion. The host and database clocks read the same second.
+  No snapshot falls between it and the deletions.
+- **Did the deletions destroy anything? One did, one did not.**
+  - **The list row: nothing destroyed.** The edit wrote version 4; version
+    3, holding the row, is still on live. Restoring it shows the snapshot
+    captured that morning's state, not that lost data came back.
+  - **The asset: destroyed.** `DELETE /scope/{id}` is `session.delete`.
+    Live keeps only the audit row's type and key; every attribute was
+    gone. This is the subject that tests recovery.
+- **Every check, with its number:**
+  - schema head `0071_evidence_archive_cause`, as recorded: PASS;
+  - row counts, 61 tables and 4,101 rows, each table as recorded: PASS;
+  - SPRS recomputed for both assessments against the stored scores (the
+    manifest's -199 and -204): PASS;
+  - object bytes, 13 keys named by rows, each fetched and compared by
+    SHA-256: PASS;
+  - object set, exactly the manifest's 25: PASS;
+  - credentials, 3 decrypted under key label
+    `prod-wl-util-1-2026-09-11`: PASS;
+  - no key value in the record or the snapshot: PASS.
+- **The rows found in the restored copy:**
+  - `ASSET-0003`, id `25769d52-b463-48fa-a559-24c216bc8641`, Acme MSP: a
+    `device`, `SPA`, active and in boundary, from
+    `authorized-entities.example.xlsx`, with all 18 of its attributes.
+    One row with that key. The values are in the record's `probe.txt`,
+    not here: the repository is public.
+  - the list's versions 1 to 3 and no version 4; version 3 holds both
+    rows, the removed `Visitor` row among them.
+- **Cleanup, by comparison.** Volumes, containers and networks were
+  listed before and after, by the script and by hand, and both
+  comparisons were empty. The snapshot directory was unchanged: the
+  same three ids, the same three manifest hashes, the same 82 files, the
+  same hash over all of them. Live's containers kept running throughout.
+- **Live was not restored over.** `ASSET-0003` stays deleted and the list
+  stays at version 4 unless a person re-adds them in the app.
+
+**What it proved:** a snapshot the schedule took restores whole into an
+empty database and bucket on this host, every check passes on production
+data, and a row the application hard-deleted can be read back from it
+in full, nine hours later.
+
+**What it did not prove:**
+
+- **Recovery of live.** The procedure in `docs/deployment.md`,
+  "Recovering" (fresh volumes, `wingrc_app`'s password, pointing the stack
+  at them) has never been run. Nor has putting one row back: that is a
+  person re-entering it in the app.
+- **Anything off this host.** Same host, same disk, as decided.
+- **Loss bounded by the schedule.** A recovery from this snapshot would
+  have lost everything after 03:17, the deletions included; daily
+  snapshots mean up to a day.
+- **Recovery without the key.** The key was present. Its loss is the
+  `wrong-key` mutation's bench result, not a live one.
+- **The list case proved capture, not recovery,** because nothing about it
+  was destroyed.
+
+**Found on the way: 12 objects no row names.** They are in the snapshot
+because they are in live's bucket, and they predate it by weeks, so they
+are not window effects. Eleven are under Acme MSP's `evidence/` prefix,
+with no `evidence` row and no audit row for their ids; one is a product
+document uploaded 2026-09-15 whose row is gone. That fits the delete
+paths that removed rows and kept bytes before 2026-10-19, but the cause
+is not established. A read, for whoever picks it up.
+
+**The schedule depends on the live checkout (recorded 2026-11-03).** The
+nightly run is `deploy/snapshot.sh` from `/home/wladmin/dev/wingrc`. No
+deploy has yet left the checkout in a state that would stop the
+snapshot; this records the coupling before it matters, not a failure
+that happened. What would stop it:
+
+- **a `docker-compose.yml` that does not parse,** from conflict markers or
+  a bad hand edit: the script's first step is `docker compose config`;
+- **`deploy/snapshot.sh` itself broken or missing,** the same way;
+- **a deploy or rollback to a commit before #74,** which has neither the
+  script nor the backend's `snapshot-create` command;
+- **the checkout moved, re-cloned elsewhere or made unreadable to
+  `wladmin`,** so the cron line's `cd` fails.
+
+A dirty tree matters only when it touches those two files. The only
+signal is the banner, up to 50 hours later: a failed run writes only to
+`wladmin`'s `~/wingrc-snapshots.log` (root's `/root/wingrc-snapshots.log`
+until 2026-11-18; item S's status above). Not a fix, only so that a broken
+deploy's reach is known in advance.
+
+**Jarrod's decisions (2026-11-01), both deliberate:**
+
+- **Same host, accepted explicitly.** The destination is not off-host and
+  not cloud. So this is **not a backup**, and nothing calls it one: it is
+  a *local snapshot*.
+  - **Protects against:** a bad migration, an application bug that
+    deletes data, a destructive CLI run, operator error. This product has
+    produced that failure: the evidence-lifecycle slice found three
+    hard-delete paths in shipped code, and the objective's old ✕
+    destroyed stored bytes.
+  - **Does not protect against:** losing the host, disk failure,
+    ransomware that reaches the host, or the snapshot directory being
+    removed. The 2026-09-23 orphaned volume shows how easily storage comes
+    and goes on that host.
+- **No stopgap.** Live has had no copy of any kind since 2026-10-09 (below),
+  and he chose to leave it so until this lands rather than run an interim
+  dump. That was a decision, not an oversight.
+
+**Jarrod's task, by key label, off-host:** record every configured
+`WINGRC_CREDENTIAL_ENCRYPTION_KEYS` key in a password manager that is not on
+wl-util-1. A perfect restore of both stores without the key leaves every
+stored connector credential unreadable for good. The key is in the
+environment, not in the database or the snapshot. It costs one action, and
+it is the difference between "the host died" and "the host died and the
+credentials are gone forever". The labels are in each snapshot's
+manifest; the values are never written anywhere by this slice.
+
+**The finding: a database-only restore is hollow, and this entry's own
+check would have passed it.** There are two stores. Evidence bytes are in
+MinIO, and the database holds their keys. Restore the database alone and
+every objective shows its evidence attached, every bundle lists its
+artifacts, every count is right, and none of the bytes exist. The check
+this entry originally proposed (row counts and `recompute_sprs`) reads only
+the database. On the bench it **passed** that restore. That is the
+`empty-objects` mutation below: row counts PASS, SPRS PASS, object bytes
+FAIL.
+
+**What was built:**
+
+- **`backend/app/snapshots.py`** and the CLI commands `snapshot-create`,
+  `snapshot-restore` and `snapshot-verify`. A snapshot is one set: a
+  `pg_dump` taken inside an exported Postgres snapshot, every object in
+  the bucket, and a `manifest.json` written last. The manifest records
+  the schema head, per-table row counts and each assessment's stored SPRS
+  score, all read in that same database snapshot, plus the size and
+  SHA-256 of the dump and of every object.
+  - The set is built as `<id>.partial` and renamed when complete.
+  - A restore refuses a set whose files do not match its manifest, so the
+    manifest is what stops a mismatched pair.
+  - A restore refuses any target database or bucket that is not empty, so
+    it cannot overwrite data.
+- **`deploy/snapshot.sh`** takes a snapshot. **`deploy/restore-test.sh`**
+  is the restore test, plus the mutation check.
+  - **A probe (2026-11-03):** `WINGRC_RESTORE_PROBE=<file.sql>` runs a
+    read-only query in the restored copy after verification, into the
+    record's `probe.txt`. Added for the first live restore test, which
+    has to show the deleted rows themselves, not a count one higher. On
+    the bench (`wingrc_verify_probe`), four runs of one snapshot: no
+    probe passed as before (`probe: none`); a reading probe returned its
+    rows and passed; `DELETE FROM control` was refused ("cannot execute
+    DELETE in a read-only transaction") and failed the verdict; a query
+    on a missing table failed it. Each run's `state.diff` was empty.
+    Read-only is a default a probe could turn off, so it guards against a
+    mistake, not a hostile probe.
+- **`/health` reports `snapshots`, and msp_admin gets a banner** when they
+  are stale (2026-11-02, below).
+- **`docs/deployment.md`, "Local snapshots (not a backup)"**, is the
+  operator's page.
+
+**The consistency window.** The dump comes first and the object copy after
+it; on the bench they were seconds apart. Every upload path stores the
+bytes before committing the row, so a row in the dump names an object that
+already exists, and the later copy finds it.
+
+- **Objects written during the window** are copied with no row naming
+  them. Verification reports them as unreferenced, not as failures.
+- **A delete during the window** is the one exception: a logo replaced,
+  or a product document deleted, after the dump. The dump then names an
+  object the copy no longer finds. `snapshot-create` checks every key the
+  dump's rows name against what it copied, records any it did not find
+  as `missing_at_snapshot`, and exits 3.
+- **Telling them apart.** Verification reports a `missing_at_snapshot` key
+  as missing *when the snapshot was taken*. A key lost by the restore is
+  reported as "the restored bucket has no such object". The two
+  conditions have different messages.
+
+**Every check was seen failing (bench, 2026-11-01, `wingrc_verify_s`,
+synthetic data only).** Each mutation broke a restore of snapshot
+`20261101T214424Z` on purpose. The harness passes a mutation only if the
+targeted check fails.
+
+| Mutation | What broke | Result |
+|---|---|---|
+| `empty-objects` | database restored, bucket left empty | object bytes FAIL (all 9 named keys), object set FAIL; row counts PASS, SPRS PASS |
+| `missing-object` | one evidence object deleted after restore | object bytes FAIL, naming that key |
+| `corrupt-object` | every byte of a 1-byte object flipped, same size | object bytes FAIL on SHA-256 |
+| `wrong-key` | verified with a freshly generated Fernet key | credentials FAIL (`liongard`, label `dev`); all else PASS |
+| `row-deleted` | one `audit_log` row deleted | row counts FAIL (`audit_log` 1 vs 2) |
+| `score-changed` | every `control_state` flipped met/not met | SPRS FAIL (-133 vs -189, -68 vs -188) |
+| `schema-head` | `alembic_version` set to `mutated` | schema head FAIL |
+| `not-empty` | restored twice into one database | second restore refused (281 relations, schema `auth`) |
+| `mismatched-dump` | this set with the next snapshot's `db.dump` | restore refused: the dump does not match the manifest |
+| `mismatched-objects` | this set with the next snapshot's objects | restore refused: 10 objects not in the manifest |
+
+The harness's own checks were broken the same way, using edited copies of
+the script that were not committed:
+
+- **Teardown removed:** the restore-test verdict FAILED, with 3 volumes, 2
+  containers and a network in `state.diff`. They were then removed by
+  hand.
+- **A key value written into the record:** FAILED on the record's key
+  grep.
+- **A key value planted in the snapshot directory:** FAILED on the
+  snapshot's key grep.
+
+The unmutated restore test passed with every check PASS, and the volume,
+container and network lists before and after were identical.
+
+**The cap.** All three refusals left the existing snapshots byte-identical,
+checked by size and manifest hash before and after:
+
+- a 1 MB cap: refused;
+- 90% of the disk required to stay free: refused (8.4 GB free on
+  wl-util-1's 43 GB root);
+- the lock held by another process: refused.
+
+`WINGRC_SNAPSHOT_KEEP=2` rotated out the oldest only after the new
+snapshot was complete.
+
+**The disk filling partway through a write: exercised 2026-11-02.** On
+2026-11-01 this was reasoned through, not observed. The free-space
+estimate is conservative (20 MB estimated against 6.7 MB written), so the
+cap alone never lets a write run out of room, and something else has to
+fill the disk at the same time. On the bench the snapshot went to a
+200 MB tmpfs volume. A second container waited for a `.partial`
+directory to appear and filled the volume with `dd`.
+
+- **What happened:** the dump (408 KB) was written, then the object copy
+  hit `OSError: [Errno 28] No space left on device`, and
+  `snapshot-create` exited 1.
+- **What it left:** nothing. The handler removed the `.partial`
+  directory. The earlier snapshot in the same volume still passed
+  `validate_set`, all 10 objects, and the age reader named it.
+- **Recovery:** with the fill removed, the next run completed normally.
+- **The other path:** a dump that fails partway, rather than the object
+  copy, leaves its `.partial` until the next run removes it. That was not
+  forced. A `.partial` is never read as a snapshot, as the next paragraph
+  shows.
+- **What the test itself left: three anonymous volumes.** The helper
+  containers came from `postgres:18`, which declares a `VOLUME`, and ran
+  without `--rm`. That is a small echo of the 2026-09-23 orphaned volume
+  this item was written around. The difference is that the before-and-after
+  volume list caught them on its first real outing, and the report said so.
+  Removing them was left to Jarrod.
+
+**A partial write cannot be restored, and cannot fool the age reader
+(2026-11-02).** The manifest is written last, after every byte is
+fsynced, and the set is renamed from `.partial` only after that. A write
+that dies leaves a `.partial` directory. If the rename could somehow
+happen without the manifest, it would leave an id with no manifest. Both
+cases were confirmed, not assumed:
+
+- **Restore refuses it.** The new `no-manifest` mutation restores a copy
+  of a set with only its manifest removed: `refusing: … has no
+  manifest.json; it is not a finished snapshot`, before the database or
+  the bucket is touched. The harness check was itself broken once: with
+  the manifest kept, the same run FAILED with "expected the restore to
+  refuse".
+- **The age reader ignores it.** It counts only a directory named as an
+  id that holds a manifest. It never reads directory mtimes or the newest
+  file. On the bench the good snapshot was renamed 60 hours back. A copy
+  with every file but the manifest was planted as the newest id with the
+  newest mtime, beside two `.partial` directories. `/health` read
+  `stale`, age 60.0, naming the backdated snapshot, count 1.
+  `tests/test_snapshots.py` holds the same case. Removing the manifest
+  condition from `complete_snapshots` fails it, and the `none` test too.
+
+**What the age reader does.** `/health`'s `snapshots` field reports the
+newest complete snapshot's id and age. It reads `none` when the directory
+has no finished set, and `not configured` when the directory is not
+mounted.
+
+- **Proven by backdating:** the bench read `ok` at age 0.0, then `stale`
+  at 30.0 hours after both snapshots were renamed 30 hours back. That was
+  against the first limit, 26 hours. Against 50 it read `stale` at 60.0
+  (2026-11-02).
+- **It never changes `status`.** `deploy.sh` waits on `status`, and a
+  restart takes no snapshot.
+
+**Who is told: msp_admin, by the TLS banner's path (2026-11-02).** As
+first built, the reader had no reader. `/health` said `stale`, and the
+only people to see it were whoever opened `/health` and whoever read the
+next deploy record. That is a cadence with nothing watching it, the shape
+rejected for the apt pin and the one that let six red CI runs pass
+unnoticed. So the alarm now goes where the TLS expiry alarm goes, a path
+proven on live in both directions (2026-10-17). It is a red banner for
+msp_admin on every screen, beside the TLS one, fed by
+`GET /admin/scheduled-jobs/snapshots`.
+
+- **It fires on** `stale`, `none`, `invalid` and `unreadable`. It is quiet
+  for `ok`, and for `not configured`, a deployment with no snapshot
+  directory mounted. `snapshots.status()` carries the rule as
+  `attention`. A test holds every case, and narrowing the rule to `stale`
+  alone fails it.
+- **It is not a job.** The TLS check is a worker job because its reading
+  is a network fetch. Snapshots are taken by a host cron, and the backend
+  reads its own read-only mount on each request, so the alarm has no
+  reading of its own that could go stale.
+- **The threshold is 50 hours: two daily runs plus two hours.** One
+  missed run is a blip, and it leaves the newest just under 48 hours old
+  when the next run starts. Two missed runs is a stopped job. The two
+  hours are for the run itself, so a slow run after one miss does not
+  fire. A test pins the default between 48 and 50. It was 26 hours, which
+  would have fired on every single missed run.
+- **It is a constant, not derived from the schedule (reviewed
+  2026-11-02).** The schedule is a host crontab line, and the backend
+  reading the directory cannot see it. Deriving it from the spacing of
+  past snapshots was rejected, because a hand-run snapshot shortens the
+  spacing and would make the next gap look like a stopped job. So the
+  connection is written down beside the cron line in `docs/deployment.md`:
+  a weekly schedule at 50 hours is a banner red all week, and an hourly
+  one is a banner that never fires. The retention count, 14 snapshots, is
+  tied to the schedule the same way.
+- **Until this review the limit could not be changed without a
+  rebuild.** `docker-compose.yml` never passed
+  `WINGRC_SNAPSHOT_MAX_AGE_HOURS` to the backend, so setting it in the
+  host `.env` did nothing. It is passed through now, with a default that a
+  test holds equal to `config.py`'s.
+- **`none` fires too,** because no snapshot is the state the alarm exists
+  for. **On live it will show from the deploy of this slice until the
+  first snapshot.** That is true, and it is a third deploy effect to
+  expect. Jarrod's reviewer agreed it should: an alarm that waits to be
+  enabled never fires if enabling is forgotten. **But the window should be
+  short, with the schedule turned on in the same session as the deploy,**
+  because a red banner people expect is one they stop reading.
+- **What it does not do: page anyone.** Like the TLS banner, it reaches
+  whoever signs in as msp_admin. There is no mail relay by design.
+
+**Permissions.** The snapshot directory is
+`/var/lib/wingrc-snapshots/<project>/`, mode `0700`, files `0600`, owned
+by the image's uid 10001. That uid and root can read the dumps, and so can
+the `docker` group, which is root-equivalent on that host. It is a host
+directory rather than a named volume, so `docker compose down -v` cannot
+remove the snapshots along with the data.
+
+**Encryption at rest: none.** On the same host the key would sit beside
+the data, so encrypting would be a gesture. It becomes real with an
+off-host copy whose key stays elsewhere.
+
+**No key value appears anywhere:** not in output, logs, manifests or test
+fixtures. The restore test greps its record and the snapshot for every
+configured key value, and fails on a match or on a grep error. The unit
+test that carries a key uses compose's public dev key and asserts it does
+not reach the labels.
+
+**Not done, deliberately:**
+
+- recovery of live itself, the procedure in `docs/deployment.md`;
+- an off-host copy;
+- any alarm beyond the msp_admin banner.
+
+**The restore test's record is filed with the deploy records
+(2026-11-02).** It used to go to `~/wingrc-restore-tests/`, a place only
+its author knew. It now goes to `~/wingrc-deploys/<UTC>-restore-test-<id>/`,
+beside `deploy.sh`'s `<UTC>-<sha>/`. Its `restore-test.txt` is in
+`deploy.txt`'s shape:
+
+- commit, time and user;
+- the snapshot;
+- each step's exit;
+- the verdict.
+
+One directory answers "what has been done to this host". A record nobody
+else could find is how the 2026-09-23 orphaned volume survived. Taking a
+snapshot writes no record there: the snapshot directory is its own record,
+and a daily entry would bury the deploys.
+
+**The restore writes no audit row, and that stands (reviewed
+2026-11-02).** Its target is empty by construction. More to the point, the
+verification *is* a comparison of the restored database against its
+source: the row count of every table, the schema head, every SPRS score.
+A restore that wrote a row could not be compared against its source, and
+that comparison is the verification. Its record is the restore test's
+directory, above.
+
+#### History: the entry as first written
+
+**WinGRC's own production database has no defined backup, retention, or
+restore-test policy.** It holds two tenants' compliance records.
+
+Until 2026-10-09, 24 ad-hoc pre-deploy `pg_dump` files (Sep 12 – Oct 7)
+papered over that. They sat in `~claude/backups` and the live
+`wingrc_backend_backups` volume. They are being deleted deliberately, once
+the Lists follow-up deploy's verification passes, because an untracked
+full copy of production data is a liability, not a backup.
+They were never a regime: unscheduled, unencrypted, unrotated, on the same
+host as the database, and never restored. **The restore has never been
+exercised.** That is the part that usually turns out to matter.
+
+Not designed here. Whoever picks this up decides at least:
+
+- schedule;
+- retention and rotation;
+- off-host destination;
+- encryption at rest;
+- who can read the dumps;
+- a periodic restore into an isolated stack, with row counts and a
+  `recompute_sprs` check (the technique in the bench-verification doc's
+  live-copy procedure).
+
+The restore test is the deliverable. The dump alone is not.
+
+**Consequence as of 2026-10-09: the live database has no backup at all.**
+That afternoon the 24 ad-hoc deploy dumps were deleted:
+
+- 4 in `~claude` on wl-util-1;
+- 20 in the `wingrc_backend_backups` volume. An earlier count of "21" was
+  a miscount.
+
+So was an orphaned Docker volume, `70ccd0…` (created 2026-09-23 and left by
+a bench live-copy restore). It turned out to hold a **full copy of
+production**: Acme MSP, Winsorlabs, Test Customer A, the same scope rows,
+5 users and 2 contacts. Nothing tracked it, which is the argument for this
+item in one example.
+
+No database copy of any kind now exists on that host. That is the correct
+state for ad-hoc deploy dumps and the wrong state for a production system;
+this item is what fixes it.
+
+**The restore has never been exercised. Not once, by anyone.** True
+from this entry's first writing until 2026-11-03, 14:41 UTC: the first
+live restore test, above, restored a scheduled snapshot of production
+into a throwaway project and read a hard-deleted row back from it. Live
+itself has still never been recovered from a snapshot.
+
+### T. The list export carries what the list is for, and who owns it ✅ DONE (2026-10-17, with L.4)
+
+Shipped inside L.4: the export now carries What goes here, Responsible
+and Review cadence. The other half, an export that reads back through the
+importer as a template, is **withdrawn permanently** (2026-10-18). This
+is not a deferral. An export is a customer's records, and CLAUDE.md's
+product invariants say a customer's content never becomes template
+source.
+
+### U. The login form shows a validation error as "[object Object]" ✅ DONE (2026-10-20)
+
+**Built in the Done entry "The visual batch: V, L.9 and U".** No caller
+inspects the message, and the login test reads what the form shows.
+
+**Found on the L.2.2 bench (2026-10-15).** Signing in with an address
+the validator rejects (a reserved domain such as `.test`) returns
+FastAPI's 422, whose `detail` is a list of objects, and the login form
+shows **"[object Object]"**. Pre-existing and out of L.2.2's scope -- but
+it is on the first screen anyone sees, an assessor given access
+included.
+
+The cause is general: `api.localLogin` does `new Error(body.detail ??
+...)`, and 28 calls in `frontend/src/api.ts` share that line. Any of them
+renders an object `detail` (a 422 list, or a `{message, ...}` 409) the
+same way. `api.ts`'s `detailText` (added in L.2.2 for the list routes)
+already turns both shapes into a sentence. The fix is to route the 28
+through it, with a test that a 422 on login shows the validator's
+message.
+
+### V. The app's secondary text passes AA contrast ✅ DONE (2026-10-20)
+
+**Built in the Done entry "The visual batch: V, L.9 and U"**, with every
+`--muted` context measured. The objective's archived evidence was the one
+that failed even on the new token, because it was also drawn at opacity
+0.85.
+
+**Found in L.8 (2026-10-16).** The shared `--muted` token (`#6c757d`,
+`styles.css`) is **4.45:1** on the app's `--bg` (`#f8f9fa`) -- under
+WCAG 2.x AA's 4.5:1 for body text. It is the colour of every
+`field-hint`, every `contact-sub` line and every `.contacts-table`
+header: 81 `var(--muted)` uses in the CSS, plus a few literal `#6c757d`.
+In a compliance product, an accessibility defect on every screen is not
+cosmetic; and "just under AA" is the kind of finding that stays just
+under AA for a year if it is a note rather than an item.
+
+**The slice:** change the token, not its uses -- `#5c636a` is 5.8:1 on
+`--bg` and 6.1:1 on white, and is what L.8 already uses on the list page
+(`.list-library-detail` overrides `--muted`; that override goes when the
+token changes). Then measure every place `--muted` sits on something
+other than `--bg` or white (tinted badges, notices, table hovers) and
+report each ratio, since a token that passes on one background can fail
+on another. Check the literal `#6c757d` uses too: L.8's example cell is
+`#6c757d` on `#f1f3f5` at 4.2:1, deliberately faint and held to the 3:1
+a placeholder needs, so it stays -- say so rather than sweeping it up.
+Frontend only; screenshots of three or four screens before and after.
+
+### Marking an objective met is recorded nowhere ✅ DONE (2026-10-20; the Done entry "Every change a request makes is audited, and a check enforces it")
+
+**Found 2026-10-20, by the sweep that the evidence section's live walk
+prompted. Confirmed in code.** `PATCH .../control-states/{id}`
+(`patch_control_state`) sets an objective *met*, *not met* or any other
+status. It writes no audit row. The `control_state_history` row it does
+write has no actor column. So nothing records who asserted that a
+control is met.
+
+This outranks everything else here. "Who said this is met?" is the
+first question an assessor asks. The SPRS score is computed from
+exactly those assertions (`recompute_sprs` over `control_state`), so
+today the score derives from claims nobody is recorded as making.
+
+**How it was found.** The walk showed that detaching evidence is
+audited and uploading it is not, and that deactivating a tool is audited
+and activating it is not. A sweep of every mutating route (107
+POST/PUT/PATCH/DELETE) followed each into `app.*` for a `log_event`
+call. Each route it flagged was then read by hand, because the static
+pass misses calls made through a module attribute. List and document
+links, their move-forward and unlink, and MFA enrolment were flagged,
+and are in fact audited.
+
+| Operation | Route | Audited? |
+|---|---|---|
+| **Mark an objective's status (*met*, *not met*, ...)** | `PATCH .../control-states/{id}` (`patch_control_state`) | **No, and no actor anywhere** |
+| Upload evidence to an objective | `POST .../control-states/{id}/evidence` (`upload_evidence`) | **No** |
+| Attach evidence as a link/reference | `POST .../evidence/references` (`add_references`) | **No** |
+| Activate or reactivate a tool | `POST .../products/{id}/activate` | **No `org_product.activate`.** The restores it does are audited. A first activation restores nothing, so it leaves no audit row: the magic loop's flips are in `control_state_history` only |
+| Change an evidence task's status (e.g. to *n/a*) | `PATCH .../evidence-tasks/{id}` | **No** |
+| Write implementation statements | `PUT .../controls/{id}/statements` (`upsert_statements`) | **No.** The statement row keeps who edited it, but there is no audit row |
+| Start an assessment | `POST .../assessments` | **Only** its RACI copy-forward; no `assessment.create` |
+| Create an org | `POST /orgs` | **No** (nor the memberships it provisions) |
+| Set a password from an invite | `POST /auth/set-password` | **No** (the invite is audited) |
+| Collect a task's evidence (file or reference) | `.../evidence-tasks/{id}/collect` | Yes, `evidence_task.collect` |
+| Approve or reject an asset | `.../changes/{id}/approve`, `/reject` | Yes |
+| Create, version, publish or tag a document | `documents.*` | Yes |
+| Adopt a template; create, version or tag a list | `list_definitions.*` | Yes |
+| Link, move forward or unlink a list or document as evidence | `list_evidence.py`, `document_evidence.py` | Yes, plus their own event tables |
+| Create, edit or delete a contact; add or remove a role | `contacts.*` | Yes |
+| Scope create, edit, import apply | `scope.*` | Yes |
+| RACI assign, bulk assign, unassign | `raci.*` | Yes |
+| Users, memberships, tokens | `users.*` | Yes |
+
+**The pattern is old code against new, not destructive against
+constructive.**
+- No destructive route is unaudited. But not every constructive route
+  is unaudited either.
+- Every unaudited route is in the assessment core: control state,
+  evidence, tasks, statements, activation, assessment and org creation.
+  That is the code written first.
+- Every module built later (documents, lists, contacts, scope, RACI,
+  users) audits additions and removals alike.
+- The convention ("every state change writes an `AuditLog` row") was
+  set after the core was written, and never applied backwards. Removals
+  were audited later, one at a time, when someone worried about
+  destruction, as `delete_evidence`'s exemptions were.
+
+**That makes enforcement the fix, not the rows.** The rule exists and
+nothing enforces it. The rows are mechanical once the list is fixed. A
+route-table test that fails when a mutating route writes no
+`log_event` is what keeps the next module, or the next route in an old
+one, from drifting back. It follows the pattern of I.1's deny-by-default
+harness for authorization. The framing also says where else to look:
+any old-core write path outside the routers, such as the CLI and the
+scheduler.
+
+**The slice (backend only):**
+- The enforcing test first. **Preferred: a behavioural check, which
+  tests what a route writes. The fallback is a method-based check, which
+  tests its HTTP verb.** This is not an even choice left to the slice.
+  If it were, the cheaper one would get built and its exemption list
+  would exist forever.
+  - **Why behaviour.** The verb is a proxy for behaviour, and the proxy
+    drifts. `require_write()` gates by HTTP method for the same reason,
+    and the kiosk role ran into it. All four of the likely exemptions
+    (the workbook import dry run, the baseline-import dry runs, research
+    URL suggestion, MFA enrolment's first step) are POSTs that write
+    nothing. A behavioural check never includes them, so there is
+    nothing to exempt. It also stays true when someone adds a fifth
+    dry-run POST without thinking about the test.
+  - **The shape.** In the test harness, a session `after_flush` listener
+    records which tables a request inserted into, updated or deleted
+    from. If any of them is not `audit_log`, the request must also have
+    written an `audit_log` row. Installed in `conftest.py`, it checks
+    every request the existing suite already makes, at no extra cost per
+    route.
+  - **What it costs, and what it does not cover.** A route is checked
+    only on the paths some test drives. So it needs a companion: every
+    mutating route has at least one test that reaches a write. That one
+    can be static (route table against test coverage).
+  - **Its exemption list moves to tables, and it does not vanish.** Some
+    writes are bookkeeping, not a state change a person makes: a login's
+    session row, a notification, an SPRS snapshot, a rate-limit
+    counter. Those tables are exempt, each with a written reason. That
+    list is shorter, and changes far less often, than a list of routes.
+  - **Every exemption carries its reason, and the test enforces it.**
+    Whichever check is built, its exemptions are a dict from name to a
+    written reason, and the test fails on an empty reason. An exemption
+    list is only as strong as the friction of adding to it. If one line
+    silences a new entry, the rule becomes a formality, which is how
+    `delete_evidence`'s exemptions accumulated, one sensible entry at a
+    time. Writing the reason is what makes someone ask whether they are
+    exempting or evading. The precedent is `test_list_builder.py`'s
+    `_SETTLED`, with one step further: there the reasons are a comment
+    above a set, so nothing requires one per entry.
+  - **The method-based fallback,** if the behavioural check proves
+    impractical, says why in the Done entry. Its exemption list (POSTs
+    that write nothing) must show each route writes nothing, not just
+    assert it. **If either list ends up empty, say so in the Done
+    entry:** an empty list is a stronger claim than a short one.
+- Then one audit row per unaudited route above: before and after
+  values, `via`, and for evidence the title, artifact type and
+  objectives linked, never the bytes or a URL. Each gets a test that
+  fails without its row.
+- `org_product.activate` says whether it was a reactivation, and the
+  baseline version pinned.
+- Not in this slice: an actor on `control_state_history` (the next
+  entry).
+
+### V.1. Links and ghost buttons pass AA contrast (`--primary`) ✅ DONE (2026-10-25)
+
+**Built in the Done entry "V.1: `--primary` has headroom, its hover derived from it".**
+`--primary` is `#0a58ca` (6.11 on `--bg`, 5.81 on the refusal panel) and
+`--primary-hover` is `#0846a2`. The four smaller items rode along. The
+browser's focus ring against a primary button was found at 2.96:1 and
+fixed with an offset. The planning text below is kept as written.
+
+**Found in V (2026-10-20), measured.** `--primary` (`#0d6efd`) is
+**4.27:1** on the app's `--bg` (`#f8f9fa`), under AA's 4.5:1. That covers
+every ghost button and text link on the page background, among them *←
+All lists*, *Adopt templates*, the Lists index's list titles, *Edit*,
+*Generate Assessor Bundle* and *Add tag*. On the refusal panel's
+`#fff3cd` (*Keep it*) it is 4.06:1.
+
+**The before, so the after can be checked** (WCAG 2.x, `#0d6efd`):
+
+| Foreground on background | Where | Before |
+|---|---|---|
+| `#0d6efd` on `#f8f9fa` (`--bg`) | ghost buttons and links on the page | 4.27 |
+| `#0d6efd` on `#fff3cd` | *Keep it* on the refusal panel | 4.06 |
+| `#0d6efd` on `#ffffff` | links and ghost buttons in cards and drawers | 4.50 |
+| `#ffffff` on `#0d6efd` | primary buttons | 4.50 |
+| `#ffffff` on `#0b5ed7` (`--primary-hover`) | primary buttons, hovered | 5.84 |
+
+**Aim for margin, not 4.5:1.** Two of those sit at exactly 4.50:1. That
+passes on paper and fails on screen. The ratio assumes solid fills, but
+antialiased text draws its edge pixels at values between the text and
+the background. So the contrast a reader actually gets across a glyph is
+lower than the computed number, and most so for small and thin type,
+which ghost buttons are.
+- V landed at 5.78:1 on `--bg`, not 4.51, for this reason.
+- V.1 should land with similar headroom on `--bg` and on white, and keep
+  white-on-primary well clear of 4.5 too.
+- **Do not "fix" a later reading back down to 4.51.** The margin is the
+  point.
+
+**Trap: rest and hover move together (Jarrod, 2026-10-20).** Today the
+hover fill `--primary-hover` (`#0b5ed7`, white 5.84:1) is darker than the
+resting `--primary` (4.50:1). That gap is what makes hover read as a
+state change.
+
+Darken the resting token toward ~5.8 and leave `#0b5ed7` alone, and hover
+becomes the same as rest, or lighter. Hover then stops reading as a
+change of state, or reads backwards. For example, a resting `#0a58ca`
+(white 6.44:1, 6.11:1 on `--bg`) would sit *darker* than the untouched
+hover at 5.84.
+
+So:
+- **Pick the new resting value first.**
+- **Derive the hover from it:** darker by a step a person can see. For
+  scale, `#094db1` is white 7.75:1 against `#0a58ca`'s 6.44.
+- Never tune the two independently.
+
+Put both in the before/after table, rest and hover side by side. This
+looks fine in a contrast table and wrong on screen, so check it on the
+bench by hovering, not only by computing.
+
+**Why it comes before the backlog.** A link or a button is what a person
+is looking for. Secondary text, which is what V fixed, is what they read
+past. Failing contrast on the thing you hunt for is the worse defect.
+
+**The slice has V's shape:**
+- Change the token, not its uses.
+- Then measure every background a `--primary` foreground sits on. That
+  includes white, `--bg`, the tool card's `#f0f6ff`, the notice panels,
+  and hovered rows.
+- Measure the white text on `--primary` and `--primary-hover` fills too:
+  the primary buttons, since darkening the blue raises those.
+- State each ratio as a number, before and after, against the table above.
+
+The bench walk from V is in the Done entry "The visual batch: V, L.9 and
+U", and can be rerun as it stands. Frontend only.
+
+**Also in the found list, to fold in or leave by name:**
+- `#198754` and `#dc3545` on the tool card, 4.17;
+- the *Inactive* badge, 4.34;
+- the textarea placeholder, 4.37.
+
+### `/health` reports one build for a deployment that can be split -- found deploying V.1 ✅ DONE (2026-10-26)
+
+**Built in the Done entry "`/health` reports a commit per component, and `ok` only when
+they agree".** The worker part used its connection name in `pg_stat_activity`,
+not a `job_run` column, so it needed no migration. The sizing below is kept as
+written.
+
+**Found 2026-10-26** (V.1's Done entry, "What `/health` said during the
+split"). `/health`'s `build` is `WINGRC_BUILD_SHA` as baked into the
+backend image. Nothing reports the nginx image's commit, though its
+revision label holds it, so a split deploy reads as one build. The
+split happened because nginx was deployed by hand, outside
+`deploy/deploy.sh`, which builds all three at one SHA.
+
+**This is `/health`'s second time in this family.** It first returned a
+static dict, reporting healthy without checking anything, through an
+`alembic upgrade head` that rolled back and left an empty database (its
+docstring keeps the incident). Now it names one build for a deployment
+of three images that can each be built at a different commit. Both are
+a screen stating a result it never computed (the fourth product
+invariant).
+
+**The fix: a commit per component, not a gate.** Gating `deploy.sh` on
+both commits only stops a deploy from declaring success during a split.
+`/health` would still misreport afterwards, which is when someone reads
+it. A single `build` field cannot describe a deployment that can be
+split, so `/health` stops having one:
+- `components: {backend, nginx, worker}`, each that image's own commit.
+- `build` is that commit only when all three agree. Otherwise it is
+  `null`, with `split: true`. A split is reported, not marked unhealthy:
+  a 503 would fail the container's own healthcheck over something a
+  restart cannot fix.
+- `deploy.sh` waits for all three to equal the target commit.
+
+**Sized, not built.** `nginx` and `backend` are about ten lines:
+- The nginx image sets `ENV WINGRC_BUILD_SHA` from the arg it already
+  takes. `nginx.conf` moves to the image's `templates/` directory, so
+  it is substituted at start, and adds
+  `proxy_set_header X-WinGRC-Nginx-Build ${WINGRC_BUILD_SHA}` on
+  `/api/`.
+- `/health` reports that header as `components.nginx`, or `not via
+  nginx` when it is absent (a direct call to `backend:8000`, as
+  `deploy.sh` makes). So `deploy.sh`'s check moves to `https://localhost/api/health`.
+- `proxy_set_header` replaces any value a client sends, so the header
+  cannot be spoofed through nginx. It is a report, not an
+  authorisation.
+
+`worker` is the larger part. It serves nothing and has no
+healthcheck, so nothing can ask it. It would record its build on each
+`job_run` row it writes (a column, so a migration, about twenty lines
+with the test), and `/health` would report the last run's build and its
+time. A stopped worker would then show a stale commit with an old
+timestamp. That is honest, and better than the absence today.
+
+**Not the fix:** making compose refuse an unset `WINGRC_BUILD_SHA`
+(`${WINGRC_BUILD_SHA:?}`). Compose interpolates the whole file for
+every command, so `docker compose ps` and `logs` would refuse too.
+
+### L.9. The scope-drawn lists look like the rest of the Lists index ✅ DONE (2026-10-20)
+
+**Built in the Done entry "The visual batch: V, L.9 and U".** The table
+frame and hook are in `components/ListRows.tsx`, its style in one
+`.list-rows` block, and both panels import them.
+
+**Found in L.8 (2026-10-16).** Library › Lists shows the four lists drawn
+from scope (`ListsPanel.tsx`) beside the library lists. L.8 restyled the
+library list page (`.list-rows`: near-black semibold headers, sticky,
+row rules, a side-scroll cue); the four scope-drawn pages still use
+`.contacts-table`'s small grey caps. Two entries on one index now open
+two different-looking pages, which reads as a bug rather than as two
+screens.
+
+**The slice, narrowly:** those four pages only -- not the other 16
+`.contacts-table` users, and no shared component yet. Give
+`ListsPanel`'s table the same treatment as `.list-rows` (the header, the
+rules, the sticky header inside its own scroll box, the side-scroll cue
+from `useSideScroll`), reusing L.8's CSS and hook rather than copying
+them: move both somewhere both panels import, so there is one
+definition. Keep what is particular to these lists: the "projected from
+the live scope graph" line, the excluded-entities note, the empty
+explanation, and the `[PLACEHOLDER - reason]` legend. The first row
+visible at 1366×768, and contrast measured as in L.8. Frontend only; if
+it needs an API change, stop.
+
+### The auth state cookies were signed with a public key: an account takeover with no factor at all -- fixed and deployed 2026-11-17 (#106)
+
+**Found 2026-11-17, while reading `config.py` for the compose-hardening
+slice.** The most serious defect found in this product so far. It was in
+no entry: the compose entry below listed three defaults, and this is a
+fourth, with the worst consequence.
+
+**The defect.** `config.auth_flow_secret` is the HMAC key for the three
+signed state cookies, and it defaulted to the literal
+`dev-auth-flow-secret-change-in-production`, in this public repo.
+`docker-compose.yml` never passed `WINGRC_AUTH_FLOW_SECRET`, so no `.env`
+could change it. Every compose deployment, live included, signed those
+cookies with a key anyone could read. With the key, a cookie can be made
+that `verify_state_cookie` accepts as the server's own. Read from the
+code on 2026-11-17, at `cf93ced`, cookie by cookie:
+
+**`wingrc_mfa_pending`: a complete bypass, not a defeat of one factor.**
+- **What it carries:** `user_id`, `org_id`, `phase` (`enroll` or
+  `verify`) and `exp`. The server issues it after a password check
+  (`/auth/login`) or an invite or reset redemption (`/auth/set-password`),
+  and chooses `phase` from `user.mfa_enrolled`.
+- **Forged, the attacker chooses all of it,** `phase` included. That is
+  where Jarrod's first reading fell short. He read the cookie as "a
+  password check succeeded for this user", which leaves the user's TOTP
+  in the way. That is right for `phase = verify`, and only for it:
+  - **`phase = verify`, then `/auth/mfa/verify`:** checks the user is
+    active and that the code matches *the user's* TOTP secret or an
+    unused backup code. So it skips the password, the login rate limit
+    and the lockout, but the second factor still stands. A first-factor
+    defeat.
+  - **`phase = enroll`, then `/auth/mfa/enroll`:** checks nothing about
+    the user except that the row exists. Not `mfa_enrolled`, not
+    `is_active`, not `requires_admin_reset`, not `locked_until`. It makes
+    a fresh TOTP secret, returns it to the caller, and sets a
+    `wingrc_mfa_setup` cookie that the server itself signs.
+  - **Then `/auth/mfa/enroll/confirm`:** checks the code against that
+    secret, which the caller now holds. It then writes it over the user's
+    `totp_secret`, sets `mfa_enrolled` and **`is_active = True`**, adds
+    ten backup codes, and issues a session.
+- **So one forged cookie with `phase = enroll` gave a session as any
+  user, with no password and no second factor.** It also:
+  - replaced the victim's authenticator, so their own codes stopped
+    working; their old unused backup codes still did, because nothing
+    deletes them;
+  - reactivated a deactivated account;
+  - passed an account locked out or flagged for an administrator reset.
+- **What the attacker needed:** the target's user id and an org id under
+  which the user row is visible to the lookup (their home org; the cookie
+  sets it as the RLS context). Both are random UUIDs, so they cannot be
+  guessed. Where an authenticated user can read another user's id was not
+  enumerated, so the likely attacker is anyone who has held one:
+  - an insider with any role, which makes this a privilege escalation to
+    `msp_admin`;
+  - a former user, who knows their own id;
+  - anyone who saw ids in a URL, an export or a log.
+
+**`wingrc_mfa_setup`: nothing beyond the above.** It carries `user_id`,
+`org_id` and the `totp_secret` being enrolled. Confirm requires a valid
+pending cookie with `phase = enroll` and the same `user_id`, and the
+server issues a setup cookie to anyone who holds that pending cookie.
+Forging the setup cookie only lets the attacker choose the secret instead
+of being given one. Without a forged pending cookie, a forged setup
+cookie is refused by the `user_id` match. **The enrolment danger came
+from forging the pending cookie, not this one.**
+
+**`wingrc_auth_flow`: unreachable on live, and weak even where SSO is
+configured.**
+- **Unreachable on live:** SSO is not configured there (checked
+  2026-11-17). `/auth/callback` verifies the cookie first, so a forged
+  one would pass, and then answers 501 (`_get_msal_app`) before any
+  exchange. Nothing follows from it.
+- **Weak where configured:** the cookie carries MSAL's flow state
+  (`state`, `nonce`, PKCE `code_verifier`, `redirect_uri`). Forged, the
+  attacker controls those values, but the identity still comes from an
+  `id_token` Entra issues for a code Entra issued, exchanged with the
+  deployment's client secret. Signing in as a user still needs that
+  user's Entra sign-in; forgery buys at most tampering with the
+  attacker's own flow. Reasoned from the code and MSAL's contract, not
+  tested against a tenant.
+
+**Was it used on live? Two answers, by path.**
+- **The enrol path: accounted for, two rows attributed rather than
+  proven** (2026-11-17, with Jarrod). A takeover by that path leaves a
+  trace: confirm always writes `auth.mfa.enrolled`.
+  - Live has 7, all between 2026-07-15 and 2026-09-04, none since.
+  - Each was the user's first: no earlier `auth.mfa.enrolled`, and no
+    earlier MFA login for the same user. A takeover of an enrolled
+    account would show one.
+  - The three deactivated users have no login or enrolment after
+    deactivation, and are inactive today.
+  - A forged *first* enrolment would look like a real one, so the seven
+    were taken one by one to Jarrod:
+    - **#1, 07-15:** Jarrod's own account.
+    - **#2 to #5, 07-31 to 08-05:** each invited from Jarrod's account
+      (the `user.invite` row's actor) a minute or two before it enrolled.
+      Jarrod's testing; three were later deactivated and anonymised.
+    - **#6 and #7, 09-04:** no user row, and no invite, deletion or
+      anonymisation row. Each was created and removed outside any audited
+      path, the shape of the 2026-09-07 script ("A concrete case from
+      before the rules"). #6 had one failed password sign-in 72 seconds
+      before enrolling; #7 left nothing else. Jarrod: test accounts made by
+      him or by Claude while verifying. **Attributed, not proven,** since
+      neither the September transcripts nor anything in git that day
+      says. No row remains, so there was no account to re-enrol.
+    - Jarrod offered to remove the traces of the deleted users. Declined:
+      an audit row is the record of what happened, and erasing one is
+      what the 2026-09-07 script did wrong.
+- **The verify path: no evidence either way.**
+  - **The audit log can't tell it apart.** A forged `verify` cookie plus
+    the user's own TOTP writes the same `auth.login` row (`mfa: totp`)
+    as a real sign-in. A successful password check writes no audit row,
+    so "an MFA step not preceded by a password check" leaves nothing to
+    find. Live has 152 `auth.login` rows, every one `mfa: totp`, and none
+    can be told apart.
+  - **nginx and the backend can't answer either.** Both log only to the
+    container's stdout, and every deploy recreates the containers. On
+    2026-11-17 both logs began at 14:36 UTC, that day's deploy.
+  - **The sessions table has no source address.**
+  - **What bounds this path is its precondition:** the user's TOTP or
+    backup code.
+- Read 2026-11-17 by Claude, counts and dates only.
+
+**The mitigation, beside the exposure, not instead of it.** Live is
+LAN-only: `dev.wingrc.us` resolves through hosts files, and there is no
+public route to it. Reaching the endpoints at all needed a foothold on
+that LAN. That is why the evidence above is plausible rather than
+reassuring by default: the population that could have tried is small. It
+is no defence for any other deployment, because a deployment that follows
+`docs/deployment.md` serves the same endpoints on a public hostname.
+
+**The fix (#106, deployed 2026-11-17 at `8f67ee6`).**
+- **No default:** `auth_flow_secret` has none, and compose requires
+  `WINGRC_AUTH_FLOW_SECRET` (`:?`).
+- **A weak key is refused:** `auth.auth_flow_secret()` refuses one that is
+  missing, under 32 characters, or the old literal. Signing raises, and
+  verifying accepts nothing.
+- **Live:**
+  - **The key:** 64 characters, appended to `.env` with `>>` without
+    being printed. The file stayed `claude:wladmin 640`.
+  - **The forged cookie, before and after.** On the bench, main's image
+    let it pass verification (404, stopped only by the random user id),
+    and the fix refuses it (400). On live after the deploy, the running
+    backend refused it (400).
+- **Tests:** `tests/test_auth_flow_secret.py`, two mutations seen red.
+
+**Enrolment stopped trusting the cookie for everything (#108, the
+compose-hardening slice, 2026-11-17).** Checking only that the user row
+existed is what turned a forged cookie into a full bypass rather than a
+nuisance. The cookie can no longer be forged; enrolment refuses anyway,
+so a defect in how one is issued cannot reach as far again.
+`routers/auth.py:enrollment_refusal`, at `/auth/mfa/enroll` and again at
+`/auth/mfa/enroll/confirm` (the account can change between the two),
+refuses an account that is:
+- already enrolled: a replacement goes through the authenticated
+  re-enrolment, which asks for a step-up;
+- removed (`deleted_at`);
+- flagged for an administrator reset;
+- locked out.
+
+`tests/test_mfa_enroll_refusals.py` writes each case out, at both calls,
+and checks a refused confirm leaves the secret, the flag and `is_active`
+as they were. Mutations seen red on the bench:
+- the enrolled check dropped (2 failed);
+- the locked check dropped (2);
+- confirm left unchecked (4);
+- inactive accounts refused as well, which broke invitees and MFA resets
+  (10).
+
+The removed and reset-flag checks were not mutated one by one.
+
+**Still not refused: an inactive account, because nothing tells a
+deactivated one from one waiting to enrol.** Invitees, and accounts whose
+MFA an administrator reset (`user.mfa_reset` sets `is_active = False`
+until re-enrolment), are inactive until they enrol, and refusing them
+would break both. The user row has no deactivation marker beyond
+`deleted_at`. The gap is narrow, and it reaches the real sign-in too:
+- `/auth/login` does not check `is_active`;
+- so an account deactivated after setting its password and before
+  enrolling can sign in, enrol, and be reactivated by confirm;
+- an enrolled deactivated account cannot, because `/auth/mfa/verify`
+  refuses an inactive user.
+
+Closing it takes a marker set by deactivation and cleared by
+reactivation (a `deactivated_at` column), checked at `/auth/login` and at
+enrolment. That is a migration, so it was not built in #108. The
+2026-11-17 brief made it its own slice, next and before production ("A deactivated
+account that never enrolled can sign in and reactivate itself"). Closed 2026-11-20:
+see "A deactivated user could sign back in".
+
+### The compose file ships default credentials: one let anyone take over an account, one makes credential encryption decorative -- a product defect, first; fixed 2026-11-17 (#108), live 2026-11-18
+
+**Found 2026-10-23, with three defaults; a fourth found 2026-11-17.**
+Four defaults, in order of consequence:
+- **The state-cookie key let someone in.** It is first.
+- **MinIO's root credential reads, writes and deletes every tenant's
+  evidence from the LAN.** nginx proxies the storage host to MinIO's
+  whole API. Second since 2026-11-17, when that was read from
+  `nginx.conf`; until then this bullet grouped MinIO with Postgres
+  (the correction under item 2, below).
+- **The Fernet key leaves the deployment.** It decrypts data in every
+  database copy.
+- **The Postgres owner's default** needs a shell on the host or the
+  compose network: the database port is not published, and nginx
+  proxies nothing to it.
+
+**0. The state-cookie HMAC key: a sign-in with no factor at all.** Its
+own entry, above ("The auth state cookies were signed with a public
+key"), fixed and deployed 2026-11-17 (#106). It was the same defect as
+the rest of this entry: a default in this public repo that compose gave
+no way to override (here, by never passing the variable). Nobody listed
+it on 2026-10-23, because the search then was for credentials in
+`docker-compose.yml`, and this one was in `config.py`, absent from the
+compose file altogether. **A secret with a Python-level default is the
+same defect as a compose literal.** The slice that executes this entry
+also checks `config.py` for others.
+
+**1. The default Fernet key: integration-credential encryption is
+decorative.** `docker-compose.yml` sets
+`WINGRC_CREDENTIAL_ENCRYPTION_KEYS: ${WINGRC_CREDENTIAL_ENCRYPTION_KEYS:-dev:DFKu…}`,
+a key committed to a public repo. A deployment that does not set its own
+encrypts every integration credential an operator enters (Liongard, the
+AI provider, SMTP) under a key anyone can read. Whoever holds a copy of
+the database can then decrypt all of them. Database copies move
+routinely: backups, `pg_dump`s, restore tests, cloud storage. The
+owner's default stays inside the compose network; this one leaves with
+every backup. (This sentence said MinIO's stayed inside too. It did not;
+see the correction under item 2.)
+
+`docs/deployment.md` does not mention the key at all. Only a
+commented-out line in `.env.example` does. So an operator who follows
+the guide never sets it, and gets encryption that is decorative. That
+defeats a constraint D.1 set when it chose encryption at rest: a
+deploy-time key held by the MSP, so this is "the MSP holding its own
+credential, not WinGRC-the-vendor holding a customer's" (`ROADMAP.md`
+item D). A key committed to the product's own repo is a vendor key, and
+every deployment that does not override it shares it.
+
+This is part of the finding. Until 2026-10-23 the constraint behind
+D.1 existed only in conversation. It is now recorded in D.1 in Jarrod's
+words: "I never want this product to be at risk for shipping with any
+Winsorlabs keys to any products." Nothing could test against an unwritten
+rule. It was broken in the same commit as the guard meant to uphold it.
+
+**A guard that is correct, deliberate and unreachable, and it shipped
+that way.** `crypto.py` refuses to store or read a credential when the
+variable is unset ("fails closed", per the comment beside the default
+and D.1's design). Compose guarantees the variable is never unset, so
+the refusal cannot fire. A guard whose precondition is always satisfied
+upstream is not a guard.
+
+It belongs with the static `/health`, the silently-skipping
+`integration` job, the self-matching process check and the rest of W's
+list: a signal that reports fine because it checks nothing. But it
+failed differently from each of them, and the difference changes what
+review has to do:
+- **The `integration` job drifted.** It worked when written: on
+  2026-06-30 `conftest.py` read `WINGRC_DATABASE_URL`, which the job
+  set. A later change made `conftest.py` read only
+  `WINGRC_TEST_DATABASE_URL`, and the job silently stopped being able to
+  fail. Something upstream changed after the check was right.
+- **`/health` and the process grep were wrong in themselves.** `/health`
+  returned a static dict from the first scaffold. The grep matched its
+  own invocation. Either could be caught by reading the check alone.
+- **This guard is neither.** The default and the guard arrived together
+  in `c4f999e50b8`, each defensible read on its own. The guard is
+  correct code. The default is an ordinary dev convenience. Neither was
+  ever wrong alone, and the guard was never reachable through compose.
+
+So checking a guard in isolation cannot catch this, and neither can
+re-checking it after later changes, since nothing later changed. Review
+has to ask what supplies the guard's precondition, and whether anything
+always supplies it. For a fail-closed check on an unset variable, look
+at every place that sets the variable, a compose default included.
+Live is not exposed: its
+backend's only key is `prod-wl-util-1-2026-09-11`, and the dev key is
+absent (checked 2026-10-23 by label and substring,
+without printing either; W's Fernet row).
+
+**2. MinIO: the deployment guide instructs an override compose
+prevents.** `docs/deployment.md` §1 tells the operator to "Set real
+values for `WINGRC_STORAGE_ACCESS_KEY` / `WINGRC_STORAGE_SECRET_KEY`
+(don't ship with the `wingrc` / `wingrc-dev-secret` defaults)".
+`docker-compose.yml` writes both as literals in the shared environment
+block, and MinIO's `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` the same way.
+A literal is not `${…}`-interpolated, so nothing in `.env` reaches it.
+An operator who follows the guide sets the values, sees no error, and
+runs on the public defaults. A default credential is a weak setting.
+This is worse: a false claim about the product's security posture, in
+the guide a customer reads first, which ignores the operator who did the
+right thing without saying so.
+
+**Correction, 2026-11-17: MinIO's default was reachable from the LAN,
+and the October assessment never read the nginx config.** On 2026-10-23
+this entry said MinIO's and the owner's defaults "stay inside the
+compose network", and the opening bullets written 2026-11-17 (#107)
+still put MinIO with Postgres, behind network access to the deployment.
+Both were wrong, in the direction that made MinIO look less urgent than
+it was. Since 2026-09-08 (`e8484dd`), `deploy/nginx/nginx.conf` has
+proxied `location /` on `storage.dev.wingrc.us` to `minio:9000`. That
+is the whole S3 API, and MinIO's admin API on the same port, not only
+the presigned GETs the host exists for (logos and vendor documents;
+evidence streams through the backend). nginx publishes 443 on the host
+and picks a server block by the Host header, so any LAN client that can
+reach the host's address can send that name and talk to MinIO. With
+`wingrc`/`wingrc-dev-secret`, published in this repo, it can read,
+write and delete every tenant's evidence (one bucket, keyed by org) and
+administer MinIO itself. The assessment was made from the compose file,
+without reading the config that decides what leaves the compose
+network. The 2026-11-17 brief found it, by reading that config. It moved MinIO's
+rotation ahead of the tooling that would have let `deploy.sh` do it
+(the migration, below).
+- **Was it used? No evidence either way, for objects.** MinIO keeps no
+  access log here, and nginx's goes back only to the last deploy ("Live
+  cannot say who signed in from where").
+- **One trace can be read, and it is the only evidence there is.**
+  Changing a password stops new use of it. It does not undo what was done
+  with it. Root can add IAM users, service accounts and a bucket policy
+  for anonymous readers, and each keeps working under its own name after
+  the rotation. That is easy to miss, because the rotation feels like the
+  fix. So the general rule is in `docs/deployment.md`, "Moving off a
+  default credential": check what was created with the old credential.
+  Read on live 2026-11-17, before the change:
+  - **MinIO's IAM store** (`.minio.sys/config/iam`, read from the volume
+    read-only) holds only its format file: no users, no service accounts,
+    no STS credentials;
+  - **anonymous requests are refused:** a bucket listing, the bucket
+    root, and a GET and HEAD of a real object, all 403;
+  - **Postgres** has only `wingrc` and `wingrc_app`.
+
+  MinIO keeps no access log here, so this read is all there is. A clean
+  read means "no foothold visible today", not "never used". The migration
+  read it again just before the change, on 2026-11-18, with the same
+  result (the live migration, below).
+- **The bound:** live is LAN-only (the state-cookie entry).
+
+**The storage host carries reads only (2026-11-17, #108, the brief's
+instruction).** `limit_except GET` on its one location; GET also admits
+HEAD.
+- **Checked first:** nothing writes through it. Every upload, delete,
+  snapshot and restore goes to `http://minio:9000` inside the compose
+  network (`storage.py`'s `_s3`). The public client signs `get_object`
+  URLs and nothing else. Signing makes no request. The host's legitimate
+  traffic is logos and vendor documents, both GETs. Live's nginx log
+  since the last deploy agrees, but it is a few hours old, so the code is
+  the evidence.
+- **Why it outlasts the password:** a password protects until it leaks.
+  With the restriction, a leaked credential still cannot overwrite or
+  delete a piece of evidence through that host, or administer MinIO
+  (admin writes are PUT, POST and DELETE). Evidence is the asset a
+  restore cannot fully replace, because the only copy of a deleted object
+  is a snapshot older than the deletion.
+- **What it does not stop:** signed reads. A leaked credential can still
+  read evidence through the host, and only the password change stops
+  that. A limit by path (the bucket only, no `/minio/` admin reads) was
+  considered and not taken. The bucket's name is a setting, which would
+  couple nginx to it, and the reads it would close are the ones the
+  password already guards. The brief agreed (2026-11-18): once the
+  methods are closed, tying nginx to the bucket name buys little.
+- **Shipped with the rotation:** `deploy.sh` brings the new nginx up
+  before the MinIO hand step. So the window where the host is both open
+  to writes and on a published credential closes in one session.
+- **Seen working on the bench**, with the branch's nginx in front of
+  MinIO and requests signed with the root pair, as a leaked credential
+  would be:
+  - GET 200, with the body intact;
+  - HEAD 200;
+  - PUT, DELETE and POST each 403 from nginx;
+  - the object's sha256 unchanged.
+
+  With `limit_except` removed, the same signed PUT overwrote the object
+  and the DELETE removed it.
+- **Held by** `tests/test_nginx_storage_methods.py`: every proxied
+  location on the storage host refuses everything but GET. Widened to
+  `GET POST PUT DELETE`, it fails.
+
+**3. The database owner.** `POSTGRES_PASSWORD: wingrc` is also a
+literal. That role owns every table and bypasses RLS. The repo is
+public, so every deployment inherits a known credential for its most
+privileged role, and a default password in a compose file is the first
+thing an assessor greps for. Nothing in the guide claims otherwise, so it
+is a weak setting rather than a false statement. It is still a product
+defect, not a deployment one: wl-util-1 has it because the product gave
+it. W's credentials rows depend on this item and come after it.
+
+**The same class, in the same file:**
+- `WINGRC_DATABASE_URL`'s fallback and `WINGRC_TEST_DATABASE_URL` embed
+  `wingrc:wingrc`;
+- `.env.example` line 2 is an owner URL at `localhost`. Copied into
+  live's `.env`, it became the stale line that broke the cutover's
+  rollback (the correction under that Done entry).
+
+The cutover entry's own sentence applies here: "there is no shippable
+default for a credential". The `wingrc_app` URL followed it; nothing
+else did.
+
+**The fix.**
+1. **Compose refuses to start without each credential, and names it.**
+   `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, `MINIO_ROOT_USER`/
+   `MINIO_ROOT_PASSWORD`, `WINGRC_STORAGE_ACCESS_KEY`/
+   `WINGRC_STORAGE_SECRET_KEY` and `POSTGRES_PASSWORD` each become
+   `${NAME:?NAME is required -- set it in .env, see docs/deployment.md}`.
+   They get no default, and none is a literal. The database URLs are built
+   from the same variables, so `wingrc:wingrc` leaves the
+   `WINGRC_DATABASE_URL` fallback and `WINGRC_TEST_DATABASE_URL` too.
+   With no default, `crypto.py`'s refusal is reachable again. It stays as
+   the second line, for a deployment that does not use compose. CI's jobs
+   use their own service containers, not compose, so they are unaffected.
+   The bench procedure (`docs/bench-stack-verification.md`) uses compose
+   and gains a step to generate its values.
+2. **`docs/deployment.md` §1 stops instructing something the code
+   prevents.** It says these values are required, not suggested. It names
+   each one, says how to generate it (the Fernet key included, which the
+   guide has never mentioned), and says that compose will not start
+   without them. It also specifies `.env` as mode 600 or 640 (live's was
+   664; W's `wingrc_app` row).
+3. **The procedure for an existing deployment to move off a default.**
+   `POSTGRES_PASSWORD` and `MINIO_ROOT_*` are read only when the volume is
+   initialised, so changing them does nothing to a running service. The
+   owner's procedure, written once and run on wl-util-1 (the decision
+   recorded in W: changed here, not as a separate exercise):
+   1. `ALTER ROLE wingrc PASSWORD` through psql's stdin;
+   2. update `POSTGRES_PASSWORD` and `WINGRC_MIGRATION_DATABASE_URL` in
+      `.env`;
+   3. `docker compose up -d backend worker`, since a restart does not
+      reread `.env`;
+   4. `alembic upgrade head` on boot is the proof the owner URL works.
+
+   MinIO's root credential and storage keys have their own procedure,
+   which needs reading before it is written. A deployment that ran on the
+   dev Fernet key rotates onto its own with `wingrc rotate-credential-keys`,
+   which already exists. It treats every credential entered under the dev
+   key as exposed in any database copy made since, and reissues it at the
+   provider. wl-util-1 never ran on it.
+4. **`.env.example` tidied.** Empty values for every required variable,
+   with a comment on how to generate each. Line 2's owner URL at
+   `localhost`, which became live's duplicate and broke the cutover's
+   rollback, is removed.
+
+**Verification: a deployment missing each value refuses to start and
+names it.** On a bench stack, run `docker compose up` once per required
+variable with that one unset, and record the error naming it. Start with
+`WINGRC_CREDENTIAL_ENCRYPTION_KEYS`. Starting cleanly with everything set
+proves nothing, because that was already true before the fix.
+
+**Considered and declined (2026-10-23), so they are not re-proposed:**
+- **A security advisory, `SECURITY.md`, a security contact.** Declined.
+  Nobody has ever deployed WinGRC except Jarrod on wl-util-1, so there is
+  no one to notify. GitHub's public data agreed: 0 stars, forks and
+  watchers, no releases, no published image, every issue, PR and commit
+  from `winsorlabs`. And Jarrod does not want an inbox. A general contact
+  channel is a future item ("A contact channel for bugs and feature
+  requests").
+- **GitHub's private vulnerability reporting: turned on 2026-10-24.** The
+  "no inbox" decision above does not cover this, and should not be read
+  as if it did. With reporting off there is still a channel. GitHub
+  tells a reporter with no private route to open an issue asking for a
+  security contact, so the vulnerability surfaces in public first. The
+  real choice is a private draft or a public disclosure, not a channel
+  or none. On, it publishes no address. It is a form under the Security
+  tab, a report becomes a draft advisory visible only to the reporter
+  and admins, and the reporter needs a GitHub account. With no
+  notifications configured it is a page to check when needed, not an
+  inbox. Enabled through the API with the repo's admin
+  credential: `PUT …/private-vulnerability-reporting` returned 204, and
+  an unauthenticated `GET` then read `enabled: true`.
+  **Known property: nobody is watching this channel.** Notifications are
+  off by Jarrod's choice. The admin account does not watch the repo
+  (`GET …/subscription` returns 404), so a report raises nothing. It sits
+  as a draft advisory until someone opens the Security tab. That is
+  acceptable at zero deployments, and it is written here so a report
+  found sitting there later is not a surprise. When anyone else deploys
+  WinGRC, revisit it alongside the future item "A contact channel for
+  bugs and feature requests".
+- **An in-product `msp_admin` banner when a stored credential's
+  `credential_key_version` is `dev`.** Declined. Once compose refuses to
+  start without a key, a deployment can barely reach that state, so the
+  banner would have almost nothing left to warn about.
+
+**Open:**
+- `chown wladmin .env` on live -- Jarrod, as `wladmin`. That is a line of
+  permission, not of capability: `claude` could do it through docker
+  and should not ("What `claude` can do on wl-util-1", at the top of this
+  file).
+
+**Editing live config: check the file afterwards.** Removing the stale
+`.env` line on 2026-10-23 used `sed -i` as `claude`. `sed -i` writes a
+new file and renames it over the old one, so a file you do not own
+becomes yours, silently, while the mode is copied. Live's `.env` is now
+`claude:wladmin`. After any in-place edit of live config, `stat` it and
+compare owner and mode with what was there before. The prior owner was
+not recorded, which is how this went unseen.
+
+**Built 2026-11-17 (#108).** The fix above, as written, with a fifth
+literal added to step 1, and what verifying it found.
+
+**The fifth: `WINGRC_ENVIRONMENT`, a literal that left every cookie without
+Secure** (found 2026-11-17, not in any entry before).
+- **The defect:** compose wrote `WINGRC_ENVIRONMENT: development`, a
+  literal no `.env` could reach. `.env.example` and the guide's step 1 both
+  told the operator to set `production`. **Live's own `.env` did: it has
+  said `WINGRC_ENVIRONMENT=production` all along** (read 2026-11-17), and
+  compose ignored it. That makes it the same defect as the MinIO keys:
+  configuration the guide expects, hard-coded where configuration cannot
+  reach, overriding the operator who did the right thing without a word.
+- **The consequence:** `auth.py` puts Secure on a cookie only under
+  `production`, so live has issued the session cookie and the three
+  sign-in state cookies without Secure, from the start.
+- **What else `environment` gates,** read before requiring it: nothing but
+  those four cookie helpers and `wingrc reset-dev`'s guard, which already
+  refused anything but `development`. So requiring it widened nothing.
+- **The exposure, bounded from the code.** The brief's bound was that a
+  browser attaches the cookie to `http://dev.wingrc.us` before the
+  redirect arrives. Narrower in fact:
+  - the session cookie's path is `/api` and the state cookies' is
+    `/api/auth`, so a browser attaches them only to a request under
+    `/api`;
+  - typing the hostname, or opening any page of the app, sends none, and
+    the app's own API calls go over HTTPS from the HTTPS page;
+  - it crossed in plain text only on a plain-HTTP request under `/api`,
+    for example a link or bookmark to `http://dev.wingrc.us/api/…`, which
+    `SameSite=Lax` allows as a top-level navigation. nginx's 301 came
+    after the cookie had crossed;
+  - and live is LAN-only.
+
+  Real, bounded, not an emergency.
+- **Two of the brief's own errors, recorded at its request
+  (2026-11-17):**
+  - **Its cookie bound was overstated.** It said typing the hostname
+    over HTTP would send the cookie. The cookies are scoped to `/api`, so
+    it would not, and the narrower bound above stands.
+  - **"Merged #107" meant "approved, pending Jarrod".** Its notes had
+    said "Merged #103", "Merged #107" and so on for PRs it approved. It
+    merges nothing; Jarrod does. That is why this slice found #107 still
+    open against the note, and carried it. Read any past "merged" in a
+    brief that way.
+- **The fix:** compose requires it with no default. `config.py` accepts
+  only `development` or `production` and refuses anything else at
+  startup, so a typo such as `Production` cannot quietly mean "not
+  production". Live needs no edit for this one: its `.env` already says
+  `production`, and the deploy makes it count.
+- **Tests:** `tests/test_cookie_secure.py` holds Secure present under
+  `production` and absent under `development` on all four helpers, by
+  name. It also checks that nothing outside `auth.py` sets a cookie, so the
+  four are all of them. Mutations seen red: one helper's `secure` forced
+  off; compose's literal brought back.
+- **HSTS** is the belt, its own entry ("HSTS: one day first"). Secure is
+  the fix: it stops the cookie going over HTTP at all, where HSTS stops
+  the request being made. If only one shipped, it would be Secure.
+
+**What was built:**
+1. **Compose refuses without each credential, and names it.**
+   - **Required (`${NAME:?NAME is required -- set it in .env, see
+     docs/deployment.md}`):** `WINGRC_ENVIRONMENT`, `POSTGRES_PASSWORD`,
+     `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `WINGRC_STORAGE_ACCESS_KEY`,
+     `WINGRC_STORAGE_SECRET_KEY` and `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`;
+     `WINGRC_AUTH_FLOW_SECRET` since #106. None has a default or a literal.
+   - **The database URLs** are built from `POSTGRES_PASSWORD`, so
+     `wingrc:wingrc` is gone from the file.
+   - **The test:** `tests/test_compose_required.py`.
+2. **`docs/deployment.md` step 1:**
+   - a table of every required value: what it is, and whether the
+     generator fills it;
+   - `.env` at mode 600 or 640;
+   - how to generate each value, the Fernet key included;
+   - that Postgres and MinIO read theirs only at first start;
+   - the owner's password must be URL-safe.
+3. **"Moving off a default credential",** a new section of the guide: the
+   owner's procedure, as tested, and MinIO's, below.
+4. **`.env.example`:** empty values for every required variable, each
+   explained. Its line-2 owner URL at `localhost`, the one that became
+   live's stale duplicate, is gone.
+
+**Beyond the four:**
+- **`deploy/generate-env.sh`:** fills every empty required secret with a
+  fresh value and prints names only. It never overwrites a value, rewrites
+  the file in place (owner and mode kept), and makes the storage keys
+  equal to MinIO's root pair. Used by a fresh install and by the bench
+  procedure's new step.
+- **`deploy/restore-test.sh`:** read its throwaway owner's password as the
+  literal `wingrc`, and would have broken on the next live run. It now
+  takes `POSTGRES_PASSWORD` from compose, held in the shell and never
+  printed.
+- **Enrolment refusals:** the auth entry above ("Enrolment stopped
+  trusting the cookie for everything").
+- **README's quick start and a CI comment** follow. CI is unaffected: its
+  jobs use their own service containers and never run compose, confirmed
+  by grep and by the green run.
+
+**`config.py`'s secrets with defaults, as a list (2026-11-17).** The
+October search missed the state-cookie key because it read only the
+compose file. Every setting in `config.py`:
+
+| Setting | Default before | Now |
+|---|---|---|
+| `auth_flow_secret` | a public literal | none, refused when weak (#106) |
+| `storage_access_key`, `storage_secret_key` | `wingrc`, `wingrc-dev-secret` | none; `storage.py` refuses an endpoint without both, by name |
+| `database_url` | the owner's URL, with the password `wingrc` | the same URL with no password; an engine is built from it at import, so it keeps a default |
+| `credential_encryption_keys`, `entra_client_secret` | none already | unchanged |
+
+Not secrets, listed so the list is whole:
+- `environment`: now only two values. Its default, `development`, remains
+  for a process started by hand; compose requires it.
+- `entra_redirect_uri`: a `localhost` URL.
+- `cors_origins`: `localhost` and the dev server's LAN address on two ports.
+
+None was changed. Test-only credentials (CI's throwaway database, the
+fallback URL in `conftest.py`) stay: no deployment reaches them.
+
+**Verification (bench, wl-util-1; own projects, no ports).**
+- **Each required value missing, one at a time:** `config` and `up` both
+  exit 1 with `required variable NAME is missing a value: NAME is
+  required -- set it in .env, see docs/deployment.md`, and create no
+  container. All eight were run.
+- **`WINGRC_ENVIRONMENT=Production`:** refused at startup:
+  `Input should be 'development' or 'production'`.
+- **`crypto.py`'s fail-closed refusal, seen firing for the first time.**
+  Through compose it had never been reachable. With the key empty in the
+  branch's backend image:
+  - `encrypt_credential` and `decrypt_credential` each raised
+    `WINGRC_CREDENTIAL_ENCRYPTION_KEYS is not set — refusing to store or
+    read third-party credentials without an encryption key`;
+  - `PUT /integrations/liongard/credential`, every field filled, answered
+    500 with that sentence and wrote no row (0 before, 0 after).
+
+  A guard that has never fired is not yet a guard. This one has now.
+- **The generator, run as the bench procedure writes it:**
+  - it filled seven names, and a second run filled nothing;
+  - the file stayed at 600, with the storage keys equal to the root pair;
+  - values were URL-safe; none was printed.
+- **The full suite:** 2151 passed, 35 skipped; ruff clean.
+- **Secure on a real response:** each of the four helpers, through the
+  backend's own settings: present under `production` and absent under
+  `development`.
+- **The owner's procedure, as written in the guide, over the network:**
+  - before the change, the initial password was accepted and the new one
+    refused;
+  - after it, the reverse;
+  - the recreated backend migrated through the new password, and `/health`
+    read `database: ok`.
+
+  **The first pass of this check could not fail.** It tried each password
+  over `127.0.0.1` inside the database container, which the Postgres image
+  trusts without a password, so both read "accepted". The old password
+  "accepted" after an `ALTER` that exited 0 was the tell. It is the
+  invariant "a check must actually check", met again in a bench script.
+- **MinIO, on live's image (`14cea493d9a3`, `RELEASE.2025-09-07`):**
+  - an object written before the change read back after, with the same
+    sha256;
+  - the old password was refused (`SignatureDoesNotMatch`).
+- **`restore-test.sh`, changed:** passed on a snapshot of a bench stack.
+- **HSTS as served:** both hosts, through the branch's nginx with a
+  throwaway certificate (the HSTS entry).
+- **CI:** green.
+
+**MinIO's procedure, read before written.**
+- **What MinIO says:** keep `MINIO_ROOT_USER` and change only the
+  password, then restart. Access keys made under the root user depend on
+  it staying the same. A third-party guide says the root values only
+  apply at first start; the bench above shows they apply on recreate,
+  on live's image.
+- **What live has:** live's MinIO holds no IAM users or service accounts
+  (`.minio.sys/config/iam` has only its format file), and the backend uses
+  the root pair directly.
+- **The step `deploy.sh` cannot take.** `deploy.sh` recreates only
+  `backend`, `worker` and `nginx` (`--no-deps`). MinIO's password changes
+  only when `minio` is recreated, at the same moment as the backend gets
+  the new secret, or storage fails in between. That is a hand
+  `docker compose up` on live, which the deploy rule forbids, so it was
+  Jarrod's call.
+- **Decided 2026-11-17 (the brief, passed on by Jarrod): the recorded
+  hand step now, and `deploy.sh`'s named-service recreate afterwards.**
+  I had recommended the tooling first. The brief overruled that, because
+  of the LAN reach
+  above: the most urgent item in this slice does not wait behind a
+  tooling improvement. The step is one documented, deliberate act, run
+  with Jarrod present and recorded in the deploy record with its reason.
+  That is not the detached-checkout incidents, which were an undocumented
+  assumption followed at a terminal.
+- **The step:** `docker compose up -d --no-deps --force-recreate minio
+  backend worker nginx`, after the new password is in `.env`. nginx is in
+  it although its config does not change. `proxy_pass http://minio:9000`
+  names a fixed host, which nginx resolves once, when it starts, and a
+  recreated `minio` can come back on another address. My first version of
+  this step left nginx out.
+  - **And the second version left it out in effect.** Without
+    `--force-recreate`, compose recreates a named service only when its
+    configuration changed, and nginx's does not, so nginx would have kept
+    running with the address it resolved at start. Noticed on 2026-11-18
+    just before the step ran, and the step ran with the flag. It adds
+    nothing for the other three, whose environment changes anyway.
+- **Afterwards, its own small slice:** `deploy.sh` gains a way to
+  recreate a named service, so the next rotation needs no hand step.
+
+**Live migration: run 2026-11-18, Jarrod present, after he merged #108
+(`6bb99da`).** Each step's output printed names, counts, statuses and
+digests of object bytes, and no value. The deploy record is
+`~claude/wingrc-deploys/20261118T132651Z-6bb99dac5331/`, with the hand
+step and its reason in `hand-step-minio.md`.
+1. **Snapshot** `20261118T132501Z`: 61 tables, 31 objects; `/health` ok,
+   14 kept.
+2. **`.env`, rewritten in place** (same inode, `claude:wladmin 640`): a new
+   `POSTGRES_PASSWORD`, the same value replacing the password in
+   `WINGRC_MIGRATION_DATABASE_URL`, and MinIO's values as they were, read
+   from the running containers. The storage key pair matched MinIO's root
+   pair, and the owner URL matched the running backend's.
+   `WINGRC_DATABASE_URL` (`wingrc_app`) was left alone, so compose's
+   `:-` default for it never applies on live. The new compose file
+   accepted the file (`config -q`) before anything changed.
+3. **`ALTER ROLE wingrc`** through psql's stdin. Over the network
+   (`postgres:18` on `wingrc_default`, to `db`): old refused, new
+   accepted.
+4. **`deploy.sh`** to `6bb99da`: `/health` ok on all three components,
+   which also showed migrations running through the new owner password.
+   Then:
+   - the running backend's environment is `production`, so Secure is on;
+   - HSTS `max-age=86400` on both hosts;
+   - through the storage host, PUT, DELETE and POST were each refused by
+     nginx (403), and an unsigned GET by MinIO (403);
+   - a pending cookie signed with the old public key, at
+     `/auth/mfa/enroll`: 400;
+   - the restore test of step 1's snapshot passed;
+   - Jarrod signed out and in with password and TOTP.
+5. **The reads, again, just before the change:** roles `wingrc` and
+   `wingrc_app`; the IAM store holds only its format file; one bucket;
+   anonymous bucket listing, bucket root, and GET and HEAD of a real
+   object, all 403. No foothold visible today.
+6. **The MinIO hand step** at 13:31:24Z: one new value written as both
+   `MINIO_ROOT_PASSWORD` and `WINGRC_STORAGE_SECRET_KEY`, then the step
+   above, with `--force-recreate`. The backend was healthy at 13:31:57Z.
+   The worker started last, because it waits for the backend, so a
+   `ps` 31 seconds in read it "Up Less than a second". It had zero
+   restarts, and `/health` read ok on all three.
+7. **After:**
+   - all 31 objects read back with the same combined sha256 as before;
+   - the old MinIO password is refused and the new one accepted, on a
+     signed bucket listing;
+   - a logo, signed as the app signs it and fetched through the storage
+     host, answered 200 (`image/png`);
+   - in the browser, Jarrod saw Acme's logo, and downloaded and opened
+     evidence. His session survived both changes, as it should: a session
+     is a token row in the database, and the app's own role
+     (`wingrc_app`) did not change.
+
+**Two things about the step that are easy to misread (the brief,
+2026-11-18):**
+- **A link issued before the change stops working at the change.** A
+  presigned URL is signed with the secret it was made under, so from
+  13:31:24Z MinIO refused any logo or vendor-document link issued
+  earlier. They live 300 seconds (`storage.py`'s default, used by both),
+  so the effect was at most a failed download that works on retry. It is
+  not a fault.
+- **The command's makeup is the correctness of the step.** The app's
+  storage keys are the root pair (below, "The app reaches MinIO as
+  root"), so `minio`, `backend` and `worker` must take the new value in
+  one recreate, or the app is refused in between. nginx is in it for its
+  address, and `--force-recreate` is what actually restarts it. Remove any
+  one and the step still looks complete.
+
+The rollback copies of `.env` lived in `~claude`, mode 600, and were
+deleted once Jarrod's checks passed. Jarrod then ran the `chown`:
+`.env` is `wladmin:wladmin 640` (read 2026-11-18), so `claude` can read it,
+which is all compose and `deploy.sh` need, and can no longer write it. A
+later change to `.env` is Jarrod's. The Fernet key and the state-cookie
+key were already off their defaults. **Next:** option (b), `deploy.sh`'s
+named-service recreate, then the deactivated-account slice, then "A
+fresh install runs the app as a superuser", then "The app reaches MinIO
+as root". **Ahead of all four, 2026-11-18 (Jarrod):** the SSP import's
+write path and review session ("Importing implementation statements
+from a customer's SSP"). The four follow in this order.
+
+### A deactivated user could sign back in ✅ DONE (2026-11-20, bench-verified; migration 0076; branch `offboarding-holds`)
+
+Queued 2026-11-17 as "A deactivated account that never enrolled can sign
+in and reactivate itself", found while building #108's enrolment
+refusals. Built 2026-11-20 from Jarrod's brief.
+
+**The cause: `user.is_active = false` carried three meanings, and nothing
+on the row told them apart:**
+1. an invitee who has not enrolled;
+2. an account whose MFA an administrator reset, pending re-enrolment
+   (`reset_user_mfa` sets it on purpose);
+3. an account an administrator deactivated: offboarding.
+
+The first two must be able to enrol, so `enrollment_refusal` could not
+refuse an inactive account, and its docstring said so.
+
+**What a deactivated person could do, by path:**
+- **SSO: reactivated on sign-in.** The Entra callback treated any
+  inactive account as a first SSO sign-in and set `is_active = True`,
+  with no MFA state consulted. The widest of the three on paper. It
+  was not reachable, for two reasons found while testing it:
+  - SSO is not configured on live (the callback answers 501);
+  - the callback read the user row before setting the org, so under
+    `wingrc_app` RLS refused its own read and write. **SSO sign-in could
+    not complete for anyone on a cut-over deployment.**
+
+  **The SSO callback is fixed but has never been exercised.** It could
+  never have completed on a deployment running as `wingrc_app`. It had no
+  test until now, and there is still no run against a real Entra tenant.
+  The tests drive it with a stubbed MSAL, so they cover WinGRC's side of
+  the callback and nothing of Entra's. Whoever first configures SSO on a
+  live deployment is the first to run it, and should treat it as
+  untested. That person will also meet the defect queued below, "An
+  invited SSO account can never sign in for the first time", which no
+  test here reaches, because the tests seed `entra_oid` by hand.
+- **Password, MFA never enrolled: reactivated through enrolment.**
+  `/auth/login` checked `requires_admin_reset`, the lockout and the
+  password, never `is_active`, and answered `{"next": "enroll"}`.
+  `/auth/mfa/enroll/confirm` then set `is_active = True` and issued a
+  session. The audit log read `auth.mfa.enrolled`, not a reactivation.
+- **Password, MFA enrolled: refused, and already sound.** `/auth/mfa/verify`
+  refuses an inactive user. This is the case most people would test by
+  hand, which is why the defect was easy to miss.
+
+**Already working, and not touched:** deactivation revokes live
+sessions, session resolution refuses an inactive user, and API tokens
+refuse one. The hole was in minting a new session, not in holding an old
+one.
+
+**The fix:**
+- **`user.deactivated_at` (migration 0076).**
+  - It is set by `DELETE /users/{id}` and by `PATCH` with
+    `is_active=false`. The PATCH sets it even on an account already
+    inactive, because cancelling an invite is offboarding too; it wrote
+    no audit row before, since `is_active` did not change.
+  - `PATCH is_active=true` clears it, and that is the only thing that
+    does. That is a reinstatement, audited as `user.reactivate`, so it
+    reads apart from a first activation (`auth.mfa.enrolled`, or
+    `user.activation_change` on an invitee).
+  - `reset_user_mfa` does not set it, and leaves one already set: an
+    offboarded account whose MFA is reset stays offboarded.
+  - Who deactivated is the audit row's actor; the column holds when.
+- **Refused while it is set:**
+  - `/auth/login`, after the password, so account state is told only to
+    someone who authenticated. A wrong password still reads "Invalid
+    credentials";
+  - the Entra callback, before its activation block;
+  - `enrollment_refusal`, as its fifth refusal. Its docstring now says
+    the gap is closed and how.
+
+  Each refusal says "Account deactivated", the words session resolution
+  already used, and writes `auth.login.failed` with
+  `reason: deactivated`, so the user's history shows that someone still
+  holds a working credential.
+- **The users panel** says Active, Deactivated, or Awaiting enrolment
+  (`lib/userStatus.ts`), where it said Active or Inactive. It gains
+  **Reactivate** on a deactivated row; there was no way to reactivate
+  from the screen before, only the API. Deactivate is now offered on any
+  row not already deactivated, so a pending invite can be cancelled.
+
+**Follow-up the same day: Reactivate restores the state the account had
+reached, never more (branch `reactivate-restores-state`).** Jarrod asked
+at merge: deactivate a pending invite, then Reactivate it. Does the row go
+back to "Awaiting enrolment"? It did not. `PATCH is_active=true` set
+`is_active` as asked, so the row read "Active" for a person with no
+authenticator. That is the confusion this slice removes, one step along.
+Sign-in was not opened by it: an active local account with no MFA is
+still sent to enrolment. The screen was wrong, and so was the audit row's
+`after`.
+
+- **`users.has_completed_sign_up`** says whether an account has an
+  authenticator behind it:
+  - a local account, once MFA is enrolled;
+  - an SSO account, once an Entra sign-in has bound its `entra_oid`;
+  - an API account, always.
+
+  Its cases are written out in `test_offboarding.py`'s
+  `SIGNED_UP_CASES`.
+- **Reactivating an account that has not finished signing up** clears
+  `deactivated_at` and leaves `is_active` false. The row reads "Awaiting
+  enrolment" again, and the `user.reactivate` row's `after` says
+  `is_active: false`. The invite still works if it has not expired; a
+  test runs deactivate, reactivate, set password, enrol and confirm.
+- **`PATCH is_active=true` on an account only awaiting enrolment** is
+  refused with 409. Before, it made an invitee "Active" with no
+  deactivation involved. The screen never offered it; the API did.
+- **An SSO account awaiting its first sign-in** reads "Awaiting first
+  sign-in", since it never enrols here.
+
+**Backfill: read from the audit log, not left null.** The row cannot
+tell the three meanings apart, but the audit log can.
+
+- **The rule:** an account is backfilled when it is inactive now and its
+  latest activation event is a deactivation, either `user.deactivate` or
+  `user.activation_change` to false. `deactivated_at` takes that
+  event's time.
+  - An invitee has no such event, and an MFA reset writes
+    `user.mfa_reset`, which is not one, so neither is locked out. That
+    was the risk behind the brief's reading of "leave them null".
+  - A later reactivation is the latest event, and leaves the account
+    alone.
+- **A second rule** covers an account with no history: inactive and
+  MFA-enrolled can only be a deactivation, because a reset clears
+  enrolment. It could not sign in before either.
+- The migration prints how many rows each rule set. Both rules are
+  tested case by case, written out (`test_offboarding.py`).
+
+**Live's counts, read 2026-11-20 as the owner (a superuser, so RLS hides
+nothing):**
+- 5 users;
+- 3 inactive, all 3 anonymized, each with a `user.deactivate` in the
+  audit log;
+- 0 inactive with `mfa_enrolled` true.
+
+So the backfill sets 3 and 0 on live, and changes who can sign in for
+nobody: an anonymized account was refused already. The counts are why
+the audit-log rule was safe to take. Every inactive account on live has
+its deactivation recorded, and no invitee or reset is waiting to be
+caught by it.
+
+**`reset_user_mfa` and sessions: it now revokes them.** The brief asked
+whether leaving them was intended. It was not safe. An inactive
+account's session is refused while the account is inactive. But the row
+stayed live, and session resolution advances the idle heartbeat before it
+checks `is_active`, so a tab still polling kept it inside the 15-minute
+idle window. After the person re-enrolled, `is_active` was true again and
+that session was accepted, including one on the device whose loss
+prompted the reset. `PLAN-auth-rbac-completion.md` had called the same
+revocation in `patch_user` "consistency rather than a hole". That is
+corrected there, because every inactive account can become active again.
+`revoke_user_sessions`'s docstring lists the three callers, and
+`test_offboarding.py` walks `routers/users.py` and fails on a function
+that sets `is_active` to anything but True without calling it.
+
+**Found while testing: two tests CI never ran.**
+- **The SSO callback had no test at all.** The first one found the
+  missing `set_current_org` above.
+- **`test_onboarding.py` had no `integration` marker.** CI's
+  `integration` job runs `-m integration`, and its `backend` job has no
+  database, so its 47 database tests ran in neither. They ran only in a
+  full bench run.
+  - `test_logo_upload_too_large` had been red since the upload limits
+    landed (2026-11-19): it sent 11 MB and expected the handler's 422,
+    and the logo route's body limit now answers 413 first. Both answers
+    are right, so the test now sends one body of each size.
+  - The 47 are marked one by one. The file's architectural test needs no
+    database and stays unmarked, by CLAUDE.md's "mark the test, not the
+    module".
+
+**Verification (bench `wingrc_verify_offb`):** full backend suite with the
+test database, ruff, `tsc -b`, vitest (601), the build. Through real HTTP:
+- a deactivated SSO user is refused, and `is_active` stays false. A
+  control test shows the same callback activating an inactive account
+  that was never deactivated, so the refusal is the check's doing;
+- a deactivated local user with no MFA gets no enrol cookie, a forged one
+  is refused at enrol and confirm, and no session row exists;
+- a deactivated user with MFA is still refused at `/mfa/verify`;
+- an invitee runs the whole flow (invite, set password, enrol, confirm)
+  and gets a session, audited as enrolment, never reactivation;
+- an MFA reset re-enrols and signs in, and its pre-reset session stays
+  refused;
+- deactivate, refused, reactivate (which clears `deactivated_at`), then
+  sign in with password and code; the audit log has `user.deactivate`
+  then `user.reactivate`.
+
+**Jarrod's walk, on live after the deploy:**
+1. Administration › Users: invite a test account (local), complete its
+   enrolment from a private window, and sign out.
+2. Deactivate it. **Expect** the badge to read "Deactivated" and a
+   Reactivate button.
+3. Sign in as it with the right password. **Expect** "Account
+   deactivated", and no enrolment or code screen. A wrong password still
+   says "Invalid credentials".
+4. Reactivate it. **Expect** "Active", then a normal sign-in with its
+   code.
+5. Audit log, filtered to `user.reactivate`: one row, with
+   `deactivated_at` set before and null after.
+6. Invite a second test account and do not accept it. Deactivate it, then
+   Reactivate it. **Expect** "Awaiting enrolment", not "Active". Its
+   invite link still sets a password and enrols it, and it then reads
+   "Active".
+
+### No invite could be redeemed on live ✅ DONE (2026-11-20, bench-verified; migration 0077; branch `set-password-org-first`)
+
+**For seven weeks, no invite could be redeemed on live.** From the
+2026-09-29 cutover to `wingrc_app` until 2026-11-20, every
+`POST /auth/set-password` failed, both for a new invite and for an admin's
+password reset. Nobody tried one until Jarrod's offboarding walk on
+2026-11-20, and nothing in the product reported it. The last enrolment on
+live was 2026-09-04, before the cutover.
+
+**The exception, from live's backend log:**
+```
+File "/app/app/routers/auth.py", line 380, in set_password
+    user = db.get(User, user_row.id)
+sqlalchemy.exc.DataError: (psycopg.errors.InvalidTextRepresentation)
+  invalid input syntax for type uuid: ""
+```
+`set_password` read the user row before `set_current_org`. The read was
+refused by row-level security, and the 500 reached the browser as a
+bare "Internal Server Error". The Entra callback had the same ordering,
+fixed in #137.
+
+**Why an unset org gave a 500 here and nothing elsewhere.** Live's
+policies read the org three ways:
+- **38 tables** used `NULLIF(current_setting(…), '')::uuid`, so an unset
+  org matched zero rows, silently.
+- **The 5 auth tables** cast directly. That matched zero rows on a
+  pooled connection that had never set the org (NULL), and raised the
+  cast error on one that had (the empty string a transaction-local
+  setting reverts to). So the same defect read "User not found" or a
+  500, depending on which connection the request landed on.
+- **7 tables** are transitive, gated by a parent's policy.
+
+**Why the existing tests passed: the harness carried state between
+requests that production never does.** Seven `set_password` tests went
+through real HTTP and passed. One session served the test body and every
+request in the test, so:
+- **The identity map answered the read.** A user the test had made was
+  already loaded, so `db.get` returned it without a query, and RLS was
+  never asked.
+- **The org carried over.** An admin request earlier in the same test
+  set the org, and the outer transaction never ends, so a later
+  unauthenticated request ran with that org still set.
+
+`_app_session` now starts every request with no org and nothing loaded
+(flush, `expire_all`, `clear_current_org`), and `_authed` depends on the
+session, so it sets the org after that reset.
+
+**What the stricter harness found.** With only the harness changed,
+against unfixed code, 14 tests failed:
+- **The 10 `set_password` tests**, with live's exact exception
+  (`test_password_lifecycle.py` 6, `test_offboarding.py` 2,
+  `test_session_fixation.py` 1, and the invite test #138 added).
+- **3 `grant_membership` tests: a second real defect.** The route looked
+  the target user up with `db.get` while scoped to the org being granted
+  into. The target is normally homed elsewhere, so RLS hid it, and
+  every cross-org grant answered 404 "User not found" on a cut-over
+  deployment. The tests passed only because the user was in the identity
+  map. It now uses `auth.resolve_user_identity`, the definer function
+  made for exactly this cross-org lookup. An unset org does not cause
+  this one, an org set to the wrong tenant does, so 0077's function
+  would not have caught it; only the harness change did.
+- **2 SSO tests, a harness artifact.** The test's fake MSAL read
+  `user.entra_oid` lazily inside the request, after the harness had
+  expired it. The test now reads it first.
+
+**The class now announces itself (migration 0077).** Every policy that
+reads the org reads it through `public.rls_current_org()`. With the org
+unset, NULL or empty, that function raises SQLSTATE `WR001`: "app.current_org
+is not set: a row-level-security table was read before
+rls.set_current_org". It is called as `(SELECT …)`, so it runs once per
+query, and only when a row reaches the qual. A read of an empty table
+does not raise, and nor does an `audit_log` row with a null org.
+- This reaches routes neither the harness nor a reader thinks to
+  check. A read made before the org is set fails loudly with the cause
+  named, instead of reading "not found" or failing a uuid cast on an
+  unrelated line.
+- What it changes in behaviour: 38 tables went from silently empty to
+  raising. A path that read one of them with no org was getting nothing
+  back. That is always a defect, but one that looked like an empty
+  result. The full suite, as `wingrc_app`, passes with it.
+- The owner role is exempt from RLS, so the bench and a fresh install
+  running as the owner never evaluate it ("A fresh install runs the app
+  as a superuser").
+- `test_rls_unset_org.py` holds it two ways:
+  - every policy on an RLS table depends on the function (read from
+    `pg_depend`), except the seven transitive ones written out there;
+  - a read with no org raises `WR001`, from both the empty string and a
+    never-set connection.
+
+**No bare 500.** An error nothing handled now answers with "Something
+went wrong on the server and the request may not have completed. Try
+again; if it happens again, give your administrator this reference:
+…". The log line carries the same reference with the traceback, and the
+response carries nothing of the exception.
+- The handler is registered for `Exception`, which Starlette reaches only
+  from its outermost error middleware. A raised `HTTPException` keeps
+  its own status and words.
+- `test_unhandled_errors.py` asserts the three that matter exactly,
+  through a client that does not re-raise, as production does not:
+  "Invalid credentials" (401), "Account deactivated" (403, #137's), and
+  "Invalid or expired invite token" (400).
+- It says "may not have completed" rather than "nothing was changed",
+  because a route that commits more than once can fail after its first
+  commit.
+
+**Jarrod's walk, after the deploy.** Redeem the same invite token that
+failed (it was not burned: the 500 came before `invite_token_hash` was
+cleared). Then run the offboarding walk from step 1.
+
+**Walked on live 2026-11-20, on `a206e96`: every step passed.** The
+token that answered 500 redeemed unchanged; the account enrolled and
+signed in. Deactivate showed the badge and Reactivate. The right
+password answered "Account deactivated" with no enrolment or code
+screen, and a wrong one "Invalid credentials". Reactivate, then a normal
+sign-in with the code. One `user.reactivate` row. A pending invite
+deactivated and reactivated reads "Awaiting enrolment". The walk found
+three screens that show access without showing whether it is real:
+"The access screens did not say whether the access was real", below.
+
+### The access screens did not say whether the access was real ✅ DONE (2026-11-20, bench-verified; migration 0078; branch `access-shows-status`)
+
+Found on Jarrod's offboarding walk, three instances of one problem: a
+screen that shows access without showing whether it can be used.
+
+**1. Administration › User Directory showed no account status.** It is
+the cross-org access review, where someone answers "who has access to
+this organization". A deactivated user read exactly as an active one:
+Rob Tinfoil, deactivated, still showed MSP Admin on Acme MSP, Fasano
+Dev, Test Customer A and Winsorlabs, and the three anonymized users had
+live "Grant access…" buttons. `auth.all_users_directory()` returned
+memberships and `deleted_at`, nothing about sign-in.
+- Migration 0078 adds `is_active`, `deactivated_at` and `login_method`
+  to it, the fields `lib/userStatus.ts` reads. The directory now has a
+  Status column with the per-org tab's words, and a line under a
+  non-active account's memberships saying they cannot be used.
+- `accountStatus` reads Anonymized first. Anonymize requires an
+  inactive account, so an anonymized row read as Deactivated or Awaiting
+  enrolment on the per-org tab too.
+- An anonymized row offers no grant, and `grant_membership` refuses one
+  with 409, so the hidden button is not the only thing holding it.
+  A deactivated account can still be granted access, which it can use
+  once reactivated; nobody asked otherwise.
+
+**2. Deactivation is global and was confirmed as if it were not.**
+`is_active` and `deactivated_at` are on the user, so deactivating from
+Acme MSP's Users tab removed Rob's access to four organizations. That is
+right; the confirmation said only "Deactivate?".
+- `GET /orgs/{org}/users/{id}/access` returns the account's memberships
+  in every org (read through `all_users_directory()`, since the others
+  are outside the request's RLS scope) and `reactivates_to`.
+- Deactivate's confirmation names them: "…ends their access to 4
+  organizations: Acme MSP, Fasano Dev, Test Customer A, Winsorlabs. The
+  memberships are kept, so Reactivate restores them." Reactivate, which
+  had no confirmation, now has one and says what it restores, or that
+  the account returns to Awaiting enrolment.
+- `reactivates_to` is computed by `has_completed_sign_up`, the rule
+  PATCH applies, and a test checks the answer against what PATCH then
+  does. If the lookup fails, the sentence says the action reaches every
+  organization and names no count.
+
+**3. The audit log could not tell an offboarded account's sign-in from
+a typo.** Both were `auth.login.failed`, apart only in Details.
+- A refused sign-in, SSO callback or enrolment by a deactivated account
+  is now `auth.login.refused_deactivated`. A wrong password on the same
+  account stays `auth.login.failed`, because the state is told only to
+  someone whose credential checked out.
+- Rows from before keep `auth.login.failed` with reason `deactivated`;
+  a record is not rewritten. The audit list shows the reason under the
+  action for login failures, and marks both forms "Sign-in by a
+  deactivated account", so the walk's own row on live reads correctly.
+
+### A deactivated account could still be granted access ✅ DONE (2026-11-23, bench-verified; migration 0079; branch `app-role-by-default`)
+
+**Jarrod's decision (2026-11-23): refuse a grant of org access to a
+deactivated account.** The reason is the one #141 was built on: the
+directory shows status beside the org chips, so if a deactivated account
+keeps accumulating grants, the screen shows "Deactivated" beside access
+that reads as real, and the reader is back to not knowing what is true.
+
+**The case for allowing it, and why it is answered:** pre-staging access
+for someone about to be reactivated. That workflow already exists:
+reactivate, grant, deactivate again if needed. Three actions, each
+audited and each visible, instead of one silent one. Nothing is lost by
+requiring it to be explicit. Do not re-open this without a case the
+three steps cannot serve.
+
+**Two paths granted access, and both now refuse:**
+- **`grant_membership`** answers 409: "This account is deactivated.
+  Reactivate it before granting it access to another organization." It
+  reads `deactivated_at` through `auth.all_users_directory()`, because
+  the target is usually homed in an org RLS hides from the request. The
+  directory shows "Reactivate before granting access." in place of the
+  button. An account awaiting enrolment (inactive, not deactivated) can
+  still be granted access.
+- **Creating an org** grants every MSP admin and engineer a membership
+  (`org_membership.provision_new_org_memberships`) through
+  `auth.msp_role_users()`, which read neither `deactivated_at` nor
+  `deleted_at`. So a new org gave a deactivated MSP admin, and an
+  anonymized one, access, with no audit row naming them. Found by
+  searching for every grant path, not only the button. Migration 0079
+  adds both filters.
+
+**Live, read before the change (as the owner, read-only):** of 7
+accounts, 3 are deactivated and 3 anonymized. Three memberships postdate
+their account's offboarding: anonymized users' memberships in Acme MSP
+dated 2026-08-07. That is migration 0023's backfill (its create date,
+five rows that day), which copied every user's home org, not a grant.
+No account holds a membership in an org created after it was
+offboarded. The check returned rows, so its zero for org-creation grants
+is not an empty filter's.
+
+**Verified on the bench** (the previous entry's runs), each red and
+then green once undone:
+- the 409 removed -> `test_a_deactivated_account_cannot_be_granted_access`;
+- 0079's filter removed, with the test database rebuilt from the
+  mutated chain ->
+  `test_a_new_org_grants_no_access_to_deactivated_or_anonymized_msp_accounts`;
+- the directory offering Grant on a deactivated row -> the directory
+  test.
+
+**Access already held: revoked for anonymized, kept for deactivated
+(Jarrod, 2026-11-23, at #142's merge; branch `anonymize-revokes-access`).**
+0079 only stopped new grants. The directory still showed three
+anonymized accounts holding C3PAO Assessor and Customer POC on Acme MSP,
+and anonymizing left every membership in place.
+- **Anonymized: revoked.** It can never sign in again, so its rows are
+  noise on a screen whose job is answering "who has access".
+  `users.anonymize_user` now calls
+  `org_membership.revoke_every_membership`, which reads the account's
+  memberships through `auth.all_users_directory()` (every org's, not
+  only the request's), and deletes each under that org's own context
+  with an `org_membership.revoke` audit row in that org's log
+  (`context.via = "user.anonymize"`). Each org's history then says who
+  stopped having access to it. `user.anonymize` records
+  `memberships_revoked`. It is the same hard delete with an audit row
+  as `revoke_membership`.
+- **Deactivated: kept.** #141's Reactivate confirmation promises to
+  restore what the account had and names those orgs, so the rows are
+  what it restores.
+- **The rows already there** are cleared by `wingrc
+  memberships-revoke-anonymized --reason ...`. It is dry-run by default,
+  lists each row, and with `--apply` revokes through the same function,
+  then reads the directory again and fails if any anonymized account
+  still holds one. It runs as the app role: the directory is unscoped,
+  so no tenant's rows are hidden from the list, and each org's rows are
+  written under that org.
+- **Why no definer function:** writes for each org are made under that
+  org's context, the way `create_org` writes the new org's first audit
+  row, so RLS applies to them rather than being stepped past. The
+  request runs as `wingrc_app` in the suite (`conftest._app_session`),
+  so the test of a second org's revoke is a test of that.
+- **Why revoking access already held is safe: the history is in the
+  audit log, not in the membership rows.** `org_membership` answers one
+  question, who has access now, and a row for an account that can never
+  sign in answers it wrongly. The record of who had access, when, and
+  who ended it is each org's audit log. Every revoke writes an
+  `org_membership.revoke` row there, with the role that was held and the
+  actor, beside the account's own `user.deactivate` and `user.anonymize`
+  rows, which stay untouched (ADR 0006). So the access list stops
+  being wrong without the record being lost. The grant itself was never
+  an audited event for these three: migration 0023's backfill made the
+  rows, so the revoke row is the first entry in the log that names them.
+- **Checked before applying: nothing a deliverable renders reads
+  membership.** `bundle_service.py`, which renders the bundle and the
+  SSP PDF, never queries `user` or `org_membership`. Personnel there
+  comes from `contact`. Review-cycle reviewers are copied when a cycle
+  opens, from `auth.org_reviewer_candidates()`, which already requires
+  `is_active`, so an anonymized account was never one, and a revoke does
+  not touch reviewer rows already copied. A bundle or SSP for Acme MSP
+  reads the same before and after.
+- **Live, 2026-11-23, after deploying #142 and #143 (`fe50dca`):** the
+  dry run, as `wingrc_app` with no override, listed exactly three rows,
+  all on Acme MSP: `4cc667f6` customer_poc, `c15bc9ab` c3pao_assessor,
+  `e2d47b9b` c3pao_assessor. The directory read alongside it showed
+  seven accounts: those three anonymized, and four not anonymized, none
+  of them listed. Applied only after Jarrod read the list.
+- **Applied, 2026-11-23 21:15 UTC:** "Revoked 3 membership(s) on 3
+  anonymized account(s)", exit 0. A second run: "Nothing to do". The
+  directory afterwards: the three anonymized accounts hold no
+  memberships. The four others are unchanged:
+  - Jarrod Winsor and Rob Tinfoil, `msp_admin` on Acme MSP, Fasano Dev,
+    Test Customer A and Winsorlabs;
+  - Test Customer and Jarrod Test 2, `customer_poc` on Acme MSP.
+
+  Acme MSP's log has three new `org_membership.revoke` rows, one per
+  account, carrying the role each held (`customer_poc`,
+  `c3pao_assessor`, `c3pao_assessor`). Each names the actor
+  `cli:memberships-revoke-anonymized` (system) and the reason given.
+  They sit beside the one earlier revoke in that log (2026-09-12, by
+  an admin).
+- **What "backfill rows, not grants" rests on (Jarrod asked, at #144's
+  merge).** The revoke rows' reason states it as fact, and those rows
+  cannot change. This is the evidence, and the one part that is
+  inference.
+  - **Read before the revoke (2026-11-23, as the owner):** all three
+    rows had `created_at` on 2026-08-07. Only the date was read, not
+    the time. Five membership rows in the whole table were created that
+    day, and five users existed before it.
+  - **0023 inserts one row per user, unaudited:** `INSERT INTO
+    org_membership ... SELECT gen_random_uuid(), id, org_id, role, now()
+    FROM "user"`. It was authored 2026-08-07 (`c8af6343`, Create Date
+    2026-08-07).
+  - **Read after the revoke:** the two surviving 2026-08-07 rows, Jarrod
+    Winsor's and Test Customer's on Acme MSP, share one `created_at` to
+    the microsecond: `2026-08-07T10:55:20.887878+00:00`. `now()` is
+    fixed per transaction, so those two came from one statement.
+  - **No grant event names them.** I read every org's log: no
+    `org_membership.*` row names any of the three except the three
+    revokes. The earliest `org_membership.*` row in the whole log is
+    2026-09-12, and the grant route that writes `org_membership.grant`
+    landed 2026-09-11 (`305828e8`, M.8). No grant through the app could
+    have made a row on 2026-08-07. The org-creation path predates that
+    too, but Acme MSP was created 2026-07-06.
+  - **The inference:** that the three revoked rows carry that same
+    microsecond timestamp. Their times were never read, and the rows are
+    gone. Snapshot `20261123T205808Z`, taken before the deploy, holds
+    them. It is under `/var/lib/wingrc-snapshots/wingrc/`, which the
+    `claude` account may not read, and I did not read it through docker.
+    Five rows on the day 0023 was written, matching the five users of the
+    time, with two of them proved to be one statement and no other path
+    able to write them, make it very likely. It is not shown. Reading
+    the three timestamps from that snapshot would close it.
+- **The walk had a wrong premise.** #142's and #143's walk steps assumed
+  Rob Tinfoil reads Deactivated. On live, nobody reads plain
+  Deactivated: #141's walk deactivated and reactivated Rob and Jarrod
+  Test 2 on 2026-11-20. The "3 deactivated" in the read before 0079
+  were the three anonymized accounts, which are deactivated too. Those
+  steps need an account deactivated first (Jarrod Test 2).
+- **Walked 2026-12-01,** carried in #146's walk. **Reported by
+  Jarrod:** the User Directory shows the old accounts as expected. That
+  is the step reading the Anonymized, Deactivated, Active and Awaiting
+  enrolment states. The other carried steps (the audit rows, the
+  Reactivate and Deactivate dialogs, the deactivated sign-in) are not
+  recorded as checked.
+
+### The bundled breached-password list does not exist ✅ DONE (2026-11-27, branch `breached-password-list`) -- queued 2026-11-20
+
+**Done 2026-11-27: a list ships, and it refuses what it lists.** What was
+decided and built is at the end of this entry, under "Built".
+
+**What was found.** `auth._load_common_passwords` reads
+`app/data/common_passwords.txt`. That file has never been committed: no
+`app/data/` exists in the repo or in the running image. A missing file
+was caught as `FileNotFoundError` and read as an empty set, with nothing
+logged. So the local check passed every password, and the only
+breached-password check was the HIBP k-anonymity call. That call fails
+open: on a timeout or network error it passes the password.
+
+**On an air-gapped or GCC High deployment, the breached-password check
+has never done anything.** HIBP is unreachable there, and the local list
+does not exist. On live, HIBP is reachable, so the check has worked
+through HIBP alone.
+
+**Fixed 2026-11-20, in `set-password-org-first`: it is no longer
+silent.** With `pwned_passwords_check` on and the list absent:
+- the backend logs an error at startup;
+- the first load logs it again;
+- `/health` reports `breached_password_list: "missing: …"`, which
+  `deploy.sh` prints on every deploy.
+
+It is reported, not a readiness condition. Refusing to start would take
+every deployment down, live's included, until a list ships, and a
+restart does not ship one (`test_breached_password_list.py`).
+
+**The decision still open: what to bundle.**
+- the source: a published list of the most common breached passwords,
+  for example the top N of the HIBP corpus or SecLists;
+- the size: the image and memory cost against coverage;
+- the licence: whatever is bundled ships in an AGPL image to every
+  deployment.
+
+Until it is decided, an air-gapped deployment's password policy is
+length and composition only, and the startup error and `/health` say so.
+
+**Measured 2026-11-27, before deciding.** The 15-character minimum
+decides most of it:
+- **SecLists' Pwdb top 1M:** 5,434 of its 1,000,000 entries are 15
+  characters or longer (0.5%).
+- **The NCSC top 100k:** 359 of 99,840.
+- **Pwdb top 10M:** 122,473 distinct keys after lowercasing, 2.0 MB.
+- **HIBP:** three range samples averaged about 2,200 hashes per prefix.
+  Across 1,048,576 prefixes that is about 2.2 billion SHA-1 hashes,
+  about 85 GB as text. Hashes cannot be filtered by length, so a top-N
+  slice small enough for the image is mostly passwords the policy
+  already refuses.
+
+**Decided (Jarrod, 2026-11-27).**
+- **Option 1, built: the 15-to-128-character entries of Pwdb top 10M,
+  committed as keys rather than plaintext.** 122,000 real leaked
+  passwords in a public repository for a compliance product would trip
+  secret scanners and corporate clone policies. Keys also avoid the
+  question of whether the MIT grant on a compilation reaches the
+  strings themselves. Neither SecLists' licence nor the unverified
+  CC BY on HIBP's data is relied on: the file is keys plus a documented,
+  reproducible provenance.
+- **What the hashing achieves, and what it does not (Jarrod,
+  2026-11-28).** It is not a secrecy control and must never be treated
+  as one. A 64-bit truncated SHA-256 of a lowercased password from a
+  published list is reversible by anyone holding that list, which is
+  anyone: hash every entry and compare. Its purpose is narrower: to keep
+  plaintext leaked credentials out of a public repository and out of
+  secret scanners and clone policies. Nothing confidential is in the
+  file, and nothing about it should be described as protecting the
+  passwords it lists.
+- **The truncation fails in the safe direction.** Cutting the digest to
+  16 hex digits can only add false positives, never false negatives. A
+  listed password always produces its own key, so it is always refused.
+  A collision means an unlisted password shares a key with a listed one
+  and is refused too: a person picks another password. No collision can
+  make a banned password pass. At 64 bits over about 1.2e5 keys the
+  chance for any one password is about 7e-15.
+- **Option 2, not built: the full HIBP corpus supplied by the operator
+  and mounted.** About 40 GB in binary form is too much to ask of a
+  self-hosting MSP, and it adds little once the 15-character floor
+  applies. It would also turn a missing list into something the
+  operator can fix, which puts it back on the banner and reopens the
+  rule just closed. **Trigger:** a customer requiring offline coverage
+  equivalent to HIBP.
+- **Not considered further:** a top-N slice of HIBP in the image, for
+  the length reason above.
+
+**Built 2026-11-27.**
+- **`app/breached_passwords.py` holds the key function, the reader and
+  the generator.** `breached_key` (the first 16 hex digits of SHA-256
+  over the lowercased password) is what `build` writes and what
+  `auth.check_pwned_password` looks up. One function in one module, so
+  generation and lookup cannot hash different strings. Jarrod named
+  that as the failure to guard against: a case mismatch would never
+  match and would look exactly like a working check.
+- **Reproducible:** `python -m app.breached_passwords --check` downloads
+  the source at SecLists commit `12274c98`, refuses it unless its
+  SHA-256 is `18dc49ca...`, rebuilds, and compares byte for byte. The
+  file's header carries the URL, the SHA-256 and the filter. Reproduced
+  from the pinned URL on 2026-11-27.
+- **`/health` reports `missing`, `empty` or `stale`** (another key
+  version), each with no list read. *(Superseded 2026-11-28, below:
+  `/health` now reads the whole file once and keeps the result.)*
+- **Tests prove it with a known positive, never a count.**
+  - `manchesterunited` is in the source in lowercase. Typed as
+    `mAnChEsTeRuNiTeD`, it is refused through `/auth/change-password`
+    with HIBP made unreachable.
+  - `manchesterunitex`, in neither the source nor the file, is accepted.
+  - A source of the test's own, mixed case with CRLF, goes through
+    `build`, and a third casing is refused.
+- **Mutations, run locally:** dropping `.lower()` from `breached_key`,
+  and restoring the old plaintext lookup, each turned the positive
+  tests red. The bench mutation inside the container is in the PR.
+
+**Follow-up 2026-11-28 (Jarrod): the loader checks it read the whole
+file.** The header recorded the key count `build` wrote, but nothing
+compared it with what was loaded. The SHA-256 in the header is the
+source's, not this file's. So a truncated or half-written file loaded as
+a smaller list, and `/health` read `ok` while the check refused less.
+- **`breached_passwords.damage`** compares the header's `keys` with the
+  keys read, and requires every key to be 16 lowercase hex digits. A cut
+  inside the last line leaves the count equal, and the half key is what
+  shows it.
+- **A mismatch is `incomplete: ...`** in `/health`, on startup's log and
+  as a deploy `WARNING:` line. Its keys are still asked: every key read
+  is a key `build` wrote, and a wrong refusal is the safe direction, so
+  the list stays weaker without going silent.
+- **The file is read once per path and kept.** The 2026-11-27 `/health`
+  read only the header, so it could not see truncation. Now startup's
+  call reads it all, and `/health` reads the kept result. The cost is
+  paid once.
+- **Tests:** a file cut in half, cut inside its last line, and with a
+  key appended are each `incomplete`; a truncated list still refuses a
+  key it holds; `/health` reports a truncated list through the endpoint.
+  Removing the count comparison turned four red, and removing the format
+  check turned the cut-inside-a-line test red.
+
+### A fresh install runs the app as a superuser, so row-level security is off ✅ DONE (2026-11-23, bench-verified; branch `app-role-by-default`) -- queued 2026-11-18 (the brief's finding)
+
+**Done 2026-11-23; what was built is at the end of this entry, under
+"What was built". The fix as planned below was narrowed: the one-shot
+provisioning service is not built, and the backend still holds the
+owner's URL. That half stays queued with "The app reaches MinIO as
+root".**
+
+**The defect.** `docker-compose.yml`'s `WINGRC_DATABASE_URL` defaults to
+the owner, `wingrc`, built from `POSTGRES_PASSWORD`. The comment beside
+it says so on purpose: "a fresh install has no wingrc_app password yet".
+The comment under it adds that the owner "can run DDL, so migrations
+work without it today". `docs/deployment.md` agrees ("Leave it unset...
+including on a fresh install"), and its step 1 never switches the app
+to `wingrc_app`. No page in `docs/` says how: the only written
+`ALTER ROLE wingrc_app PASSWORD` is in this file, in the bench entry. So
+a fresh install, following the guide, serves every request as `wingrc`.
+
+**What that turns off.** Postgres skips row-level security for a table's
+owner unless `FORCE ROW LEVEL SECURITY` is set, and migration 0060 says
+it is set on no table. It goes further than the brief's reading: `wingrc`
+is the image's `POSTGRES_USER`, a superuser (`rolsuper` and
+`rolbypassrls` both true on live, read 2026-11-18). Postgres skips RLS
+for a superuser even with FORCE. Every policy from 0001 to 0061 is inert on a
+fresh install, and tenant isolation rests on the routers'
+`require_org_access` alone. A query that forgets its org scope returns
+another tenant's rows, which CLAUDE.md says the database prevents.
+CLAUDE.md's sentence is true of live and was never true of the product.
+
+**`FORCE ROW LEVEL SECURITY` is not the fix. Do not write that
+migration.** It is the obvious answer, since 0060 names it and the brief
+reasoned from it. FORCE makes a table's *owner* obey RLS. It does nothing
+for a superuser, who is exempt with or without it, and the app here
+connects as one. A migration setting FORCE on every table would change
+nothing on a fresh install, and every test would still pass. Only
+changing the role the app connects as works.
+
+**Live is not affected, checked 2026-11-18:** the backend and worker
+connect as `wingrc_app`, not a superuser, without `BYPASSRLS` (cut over
+2026-09-29, recorded above). The product ships the other way, and the
+repo is public.
+
+**Nothing at runtime needs the owner (checked 2026-11-18).**
+- **The code:** no request or worker path runs DDL. The only owner-only
+  statements outside migrations are `snapshots.py`'s restore (`CREATE
+  ROLE`) and the `row_security = off` counts in `snapshots.py` and
+  `engine.every_tenant_assessments`. The snapshot commands connect
+  through `WINGRC_MIGRATION_DATABASE_URL`, and the count serves CLI
+  commands run with the owner override. Cross-tenant worker jobs go
+  through SECURITY DEFINER functions (`scheduler.py`'s rule).
+- **Live:** the backend and worker have run as `wingrc_app` for seven
+  weeks, with migrations on the separate URL.
+- **What needs the owner, and already has its path:** migrations;
+  `wingrc-admin` (the first org and user); `seed*`, `reset-dev`,
+  `sprs-rescore`, `backfill-missing-control-states`; snapshots and
+  restore. All are provisioning or administration, run as the owner
+  through the migration URL or the override (`docs/deployment.md`,
+  "The CLI runs as the app role").
+- **One untrue claim found on the way:** `scheduler.py`'s docstring says
+  `db.py:SessionLocal` is "the owner role". It has been untrue of live
+  since the 2026-09-29 cutover. Recorded in "Docstrings' universal
+  claims", where the next sweep starts.
+
+**The same defect as MinIO's, with the same cause and fix.**
+Provisioning needs a privilege the running app does not: DDL here, bucket
+creation there. Startup was made to provision, so the runtime kept the
+privilege. Move provisioning out, and the runtime role can be the
+restricted one. For Postgres the owner runs migrations and the app gets
+`wingrc_app`. For MinIO, root creates the bucket and the app gets a
+scoped account. Two subsystems, one shape.
+
+**#108 closed the credentials question and left the privilege question
+open behind it.** It made every credential required and generated, and
+left the *role* the app uses at the owner. The two looked like one thing.
+The reason the default stayed the owner ("no shippable default for a
+credential", 2026-09-29) no longer holds: `deploy/generate-env.sh` now
+generates every required secret. It could generate `wingrc_app`'s too.
+
+**The most consequential of the three startup conveniences.**
+- **The Fernet default** made a guard unreachable.
+- **MinIO's root** widened what a compromise of the backend reaches.
+- **This one** turns off the control that keeps tenants apart, in a
+  multi-tenant compliance product.
+
+**Found while checking: the owner's password sits in the runtime's
+environment on live too.** The backend and worker both carry
+`WINGRC_MIGRATION_DATABASE_URL` (the backend runs migrations as it
+starts) and `WINGRC_TEST_DATABASE_URL`, both `wingrc`, a superuser.
+`WINGRC_TEST_DATABASE_URL` is compose's literal in the shared anchor; no
+runtime code reads it. So the cutover protects against a query that
+forgets its scope, which is what RLS is for. It does not protect against
+a leak of the runtime's environment, which hands over the superuser. That
+is MinIO's blast-radius finding again, on Postgres. The fix below moves
+migrations out of the app's start, so the runtime no longer needs that
+URL at all.
+- **`WINGRC_TEST_DATABASE_URL` removed from compose, 2026-11-18 (the
+  brief's instruction, pulled ahead of the queue).** It had only a cost.
+  Checked first:
+  - no code under `backend/app` reads it;
+  - `deploy.sh`, the snapshot scripts and the restore test do not;
+  - the tests do, from the environment (`conftest._test_db_url`). The
+    bench's step 4 and the README ran `pytest` inside the container,
+    where compose put it. Without it every integration test there skips
+    silently, because the bench sets no count floor. So step 4 now passes
+    the URL for that run, built from the container's owner URL, and sets
+    `WINGRC_MIN_TESTS_RUN`.
+
+  **On the bench** (`wingrc_verify_1118t`, `0e25b0e`): the variable was
+  absent from the backend's environment. The new step 4 ran 2151 passed,
+  41 skipped. The old command with the floor ran 803 and skipped 1389, and
+  failed on "count floor not met"; without the floor it would have passed.
+  My first floor, 500, would have passed it too, because about 800 tests
+  run with no database. The floor is 1500.
+
+  **This was the June integration-job defect, about to recur in a new
+  place.** From 2026-06-30 to 2026-09-03 CI's `integration` job set
+  `WINGRC_DATABASE_URL` but not `WINGRC_TEST_DATABASE_URL`, so every
+  integration test skipped and the job was green for nine weeks
+  (`afdea25`). That one was discovered. This one was prevented: the
+  search for what reads the variable found step 4 before the change
+  merged, and the count floor is what makes the bench command fail
+  rather than pass if it happens again. The control run shows it
+  failing. The floor itself is "A silently-skipping test job now fails"
+  (2026-09-30).
+
+  `tests/test_compose_required.py` fails if the variable comes back (seen
+  red with it put back). It
+  leaves live's environment at the next deploy, whichever slice that is.
+  That leaves `WINGRC_MIGRATION_DATABASE_URL`, which is the real work, in
+  the fix below.
+
+**The fix, to settle in the slice:**
+1. **Provisioning holds the owner; the runtime never does.** A one-shot
+   step (a compose `migrate` service, or a documented first-run command)
+   runs migrations, sets `wingrc_app`'s password from `.env`, and exits.
+   The backend's start stops running `alembic upgrade head`. It checks
+   that the schema is at head and refuses clearly when it isn't.
+   `deploy.sh` runs the step before recreating the app.
+2. **Compose's default becomes `wingrc_app`,** built from a new required
+   `WINGRC_APP_DB_PASSWORD` that `generate-env.sh` fills. The owner URL is
+   passed only to the provisioning step and the snapshot and CLI paths
+   that need it. (`WINGRC_TEST_DATABASE_URL` already left, above.)
+3. **The guide:** step 1 provisions as the owner and serves as
+   `wingrc_app`. "Database roles" stops saying a fresh install should
+   leave the split unset, and "Moving off a default credential" gains
+   the move for a deployment still serving as the owner.
+4. **Tests and mutations:**
+   - a fresh bench install through the guide serves as a non-superuser
+     without `BYPASSRLS`, with no owner URL in the backend's environment;
+   - a cross-tenant read through the app is refused there;
+   - mutation: compose's default put back to the owner, and the test
+     goes red.
+
+   This is also "The bench runs as the owner" fixed by construction: a
+   bench built by the guide runs as the app role. It breaks
+   `docs/bench-stack-verification.md` step 4, which reads the owner URL
+   from the backend's environment; that entry's cost list says how.
+
+**Order:** first of the two startup-privilege entries, by the brief's
+recommendation. It decides tenant isolation, and MinIO's decides blast
+radius. Both after the deactivated-account slice (done 2026-11-20),
+so this one is next. The
+move for an existing deployment is a migration-day step like #108's, and
+live needs only the environment part: it already serves as `wingrc_app`.
+
+**What was built (2026-11-23).** Jarrod's brief asked for the default,
+the ordering argued out, the upgrade note written before the change, and
+above all a reading on `/health`.
+
+- **The finding, in one line:** every policy from 0001 on, and 0077's
+  WR001, were inert on a fresh install, because the app served as a
+  superuser, while live had been fine since 2026-09-29 because its `.env`
+  names `wingrc_app`. Nothing reported either state. The first evidence
+  of live's cutover anyone had was a policy raising (#139).
+- **Compose's defaults.** `WINGRC_DATABASE_URL` defaults to `wingrc_app`
+  with a required `WINGRC_APP_DB_PASSWORD` (`${VAR:?}`, no default, the
+  same decision as `POSTGRES_PASSWORD` and `WINGRC_ENVIRONMENT`).
+  `WINGRC_MIGRATION_DATABASE_URL` defaults to the owner from
+  `POSTGRES_PASSWORD`. `deploy/generate-env.sh` fills the new one.
+  `tests/test_compose_required.py` holds all three.
+- **Where the password is set: the backend's start.** `backend/start.sh`
+  runs migrations as the owner, then `python -m app.app_role`, then
+  uvicorn. The order is forced: 0016 creates the role with no password,
+  only the owner can `ALTER ROLE`, and the app must not serve before the
+  role authenticates. The step connects as the app first and writes only
+  if that fails, sending a SCRAM verifier computed by libpq, never the
+  plaintext. It acts only on `wingrc_app`. Rejected, with reasons in
+  `app/app_role.py`:
+  - **A migration that reads the variable:** a migration runs once, so a
+    changed password or a restored snapshot (whose role has no password,
+    and whose schema is already at head) would never get one. It would
+    also put the secret into `alembic upgrade --sql` output.
+  - **A documented command:** a step owed again after every restore and
+    rotation, and the guide already had one nobody could follow: no page
+    in `docs/` said how to set this password.
+  - **A one-shot compose service holding the owner's URL:** the right end
+    state, not built here, because deploy.sh, the snapshot scripts and the
+    CLI's owner override all read the owner's URL from the backend's
+    environment. Queued with MinIO's entry; `app_role.main` moves into it
+    unchanged.
+
+**What this did not change: the owner's URL lives in the serving
+processes (Jarrod's question at the merge, 2026-11-23).** The start step
+runs `ALTER ROLE` as the owner, through `WINGRC_MIGRATION_DATABASE_URL`.
+That variable is in `x-backend-env`, so the backend and the worker hold
+a superuser's connection string for the life of the process. It is not
+transient. It was already there before #142: the backend has run
+`alembic upgrade head` at start since long before, and live's backend
+and worker both carried the variable (names read 2026-11-23, values
+not). #142 added a use of it, not the exposure. RLS still stops a query
+that forgets its org, but anything that can read the process
+environment finds the owner's URL beside the app's. That is the reason
+for the one-shot provisioning container, not tidiness. Its blockers are
+the readers that take the URL from the backend's environment today:
+`snapshots.py` (run by `snapshot.sh` as `docker compose run ...
+backend`), the CLI owner override, and migrations at start. Each needs
+a home that is not a serving container.
+- **`/health`'s `database_role`**, read from the connection answering the
+  request (`app_role.ROLE_SQL`): `role`, `superuser`, `bypassrls`,
+  `owner_of_rls_tables` (RLS tables without FORCE whose owner's
+  privileges the role holds), and `row_level_security`: `enforced`, or
+  `bypassed: <role> is a superuser` (or has BYPASSRLS, or owns N tables),
+  saying the database does not keep tenants apart on that deployment.
+  Reported, not a readiness condition, like the breached-password list:
+  a deployment may serve as the owner on purpose, and a restart changes
+  nothing. deploy.sh prints the body, so every deploy shows it.
+- **The upgrade note, written before the change** (`docs/deployment.md`,
+  "A deployment still serving as the owner"): such a deployment does not
+  start with this compose file. Compose refuses, naming
+  `WINGRC_APP_DB_PASSWORD`. That is deliberate: the alternative is to
+  keep serving as the owner silently. The move is snapshot,
+  `generate-env.sh` (fills only that variable), `deploy.sh`, and the CLI
+  then needs the owner override. To stay on the owner on purpose, set
+  `WINGRC_DATABASE_URL` to it, and `/health` says so.
+- **Live is not touched:** its `.env` sets both URLs, and compose never
+  evaluates a default whose variable is set, nested `:?` included
+  (measured on wl-util-1, Compose v5.7.0: `OUTER` set and `INNER` unset
+  resolved to `OUTER`; both unset refused naming `INNER`). Live's reading
+  before the deploy, through the backend's own `SessionLocal`:
+  `wingrc_app`, not a superuser, no BYPASSRLS, owns no RLS table.
+- **The guide gained the first-run commands it never had.** Step 4 now
+  says to check `/health` reads `enforced`, then `seed-catalog` and
+  `wingrc-admin` with the owner override. `manage.py`'s usage said
+  `wingrc-admin bootstrap-admin`, which the single-command Typer app
+  refuses as an extra argument; found on the bench.
+- **Fixed on the way:** `scheduler.py`'s "the owner role" (listed in
+  "Docstrings' universal claims"), `env.py`'s "consumed here and nowhere
+  else" (the snapshot commands read it too), `config.py`'s "today both
+  are the owner".
+
+**Verified on the bench** (`wingrc_verify_r` at `6db293d` and
+`wingrc_verify_r2` at `32a278d`, each a fresh clone set up by the guide's
+step 1 as written):
+- **Each required variable emptied in turn,** `docker compose config`
+  refused naming it, all nine. A `.env` from before this change (no
+  `WINGRC_APP_DB_PASSWORD`, no URL) refused naming
+  `WINGRC_APP_DB_PASSWORD`. Live's shape (both URLs set, no new variable)
+  resolved to the two URLs given.
+- **From empty volumes,** the backend logged `wingrc_app could not
+  connect (... password authentication failed ...); set its password`,
+  came up healthy, and `/health` read `wingrc_app`, `enforced`, migration
+  0079. After a restart: `wingrc_app authenticates: nothing set.`
+- **With the step removed from `start.sh`,** from empty volumes: the
+  backend stayed `unhealthy` and `/health` answered 503
+  `unreachable: OperationalError`. deploy.sh would have failed there.
+- **Real connections, not a shared session** (two orgs committed through
+  an owner engine first, then the app's own `SessionLocal`):
+  - as the app role with org A set, A's row read and B's returned
+    nothing;
+  - as the app role with no org, the read raised WR001;
+  - as the owner with no org, B's row read, which is the old default's
+    behaviour, and why the WR001 test passes vacuously there. The suite
+    holds the same three in `tests/test_app_role.py`.
+- **The CLI:** `sprs-rescore` as the app role refused, naming the
+  override; with it, it ran (0 assessments, dry run). `seed-catalog` and
+  `wingrc-admin` with the override, as the guide's step 4 now writes
+  them: exit 0, and the new admin signed in through the app. `wingrc-admin`
+  as the app role failed with a database error, exit 1, nothing
+  committed. `seed-catalog` as the app role, run after the catalog was
+  seeded, exited 0: the guide's list of commands that need the owner
+  includes it, and that was not shown here.
+- **Full suite** (audit coverage on, floor 1500): **2291 passed, 59
+  skipped**. The first run had 13 failures, all from the slice's own
+  tests: conftest's `HealthProbeSession` did not answer the new query,
+  and my `/health` test assumed requests run as the owner, where
+  `_app_session` runs them as `wingrc_app`. Ruff clean. The suite changes
+  `wingrc_app`'s password and puts the verifier back; the bench app read
+  `enforced` after it, through a new connection.
+- **Frontend:** 617 tests passed in 58 files; `tsc -b` and the build
+  passed.
+- **Mutations,** each red and then green once undone:
+  - compose's default user put back to `wingrc` ->
+    `test_requests_are_served_as_the_app_role_by_default`;
+  - the step's `ALTER ROLE` made a no-op ->
+    `test_the_start_sets_the_app_roles_password_once_and_then_leaves_it`;
+  - the reading ignoring a superuser ->
+    `test_a_superuser_reads_as_bypassed_and_says_so`;
+  - the grant and org-creation mutations are in the next entry.
+- **Teardown:** compose bind paths unchanged, live's containers
+  unchanged, both clones removed, nothing root-owned left.
+
+### The app reaches MinIO as root ✅ DONE (2026-11-23, bench-verified; branch `storage-scoped-account`) -- queued 2026-11-18 (the brief's finding)
+
+**The defect.** `WINGRC_STORAGE_ACCESS_KEY`/`SECRET_KEY` hold the same
+values as `MINIO_ROOT_USER`/`PASSWORD`, on live and in every install the
+guide describes. The IAM store holds no service account (read 2026-11-17
+and 2026-11-18), so the app has never had a scoped identity. The rotation
+(#108, live 2026-11-18) changed the password, not that. So a compromise
+of the backend or worker, or a leak of their environment, is root on the
+object store: MinIO's admin API, users, policies and every bucket, not
+only the evidence bucket the app needs. The storage host's GET-only limit
+keeps admin writes off nginx, but the backend reaches `minio:9000`
+directly.
+
+**Why the app holds root: it provisions its own storage.** `storage.py`'s
+`_ensure_bucket` creates the bucket when the app starts and finds none.
+An app that provisions at startup needs, at runtime, a permission it has
+no use for afterwards, and root is the shortest path to it. So this is
+the cause, not a detail of the fix (the brief, 2026-11-18; my first
+version of this entry called it a complication).
+
+**The fix is two steps, in this order.**
+1. **Move bucket creation out of the app's startup** into a provisioning
+   step that holds root: `deploy/generate-env.sh`'s path, a compose init
+   service, or a documented first-run command (which one, the slice
+   decides). The same step makes the app's account. At startup the app
+   checks that the bucket exists and refuses clearly when it doesn't; it
+   never creates it.
+2. **Then give the app a service account confined to the one bucket**
+   (`s3:ListBucket` on it; `s3:GetObject`, `s3:PutObject` and
+   `s3:DeleteObject` on its objects). The app's keys become that
+   account's. Root is kept for administration only, and stays in `.env`
+   only because MinIO's container reads it there.
+
+Swap the credential without step 1 and root comes back the first time
+someone deploys fresh: the new install's app cannot create its bucket,
+and the easy repair is to hand it root again.
+
+**The general shape: a privilege that exists because of a convenience at
+startup, not a decision.** This is the second. The first was compose's
+default Fernet key (item 1 of the compose entry): a dev convenience that
+made `crypto.py`'s fail-closed guard unreachable. Both were set up so a
+first start just works, and both left a permission or a key that nobody
+chose for production. When reviewing anything that runs at startup, ask
+what it needs that the running app does not.
+
+To settle in the slice, by reading the code, not from this list:
+- **Every storage caller's actions:** snapshots, restore (into an empty
+  bucket), the restore test's throwaway stack, the vendor-document and logo
+  presigning (a presigned URL carries the signer's rights, so logos and
+  vendor documents are then signed by the scoped account).
+- **How a deployment moves:** make the account with root, set the app's
+  keys, recreate `backend` and `worker` (not `minio`), check old app keys
+  refused. Its rotation then never touches root. It goes in `docs/deployment.md`'s
+  "Moving off a default credential", with the reads already there.
+- **Tests and mutations:**
+  - a bench run where the app's account is refused an admin call and
+    another bucket, and the snapshot and restore test still pass;
+  - a fresh install through the provisioning step comes up with no root
+    in the app's environment;
+  - the app started against a missing bucket refuses rather than creates.
+    Mutation: put `create_bucket` back, and that test goes red.
+
+Not this slice's scope (#108 or #109); its own small entry, by the
+brief's instruction.
+
+**What was built (2026-11-23).**
+
+**The cause was one line.** `MinIOClient.__init__` ended with
+`self._ensure_bucket()`: a head of the bucket, then a create on *any*
+error. Every construction of the client asserted the right to create a
+bucket. No scoped account can be granted that, so the only credential
+the code could start with was root. The bare `except Exception` also
+meant that a scoped account, if given today's code, would have reported
+`CreateBucket AccessDenied` for a call the operator never made.
+- **Now:** the constructor makes no call at all.
+- **`check_bucket`** answers three ways: a missing bucket by name, an
+  unreadable one as `GetObject: AccessDenied`, and an unreachable store
+  by error class. It never creates the bucket.
+- **The start runs it** (`backend/start.sh` step 3) and refuses to serve
+  without the bucket, naming the provisioning step.
+
+**The policy, derived from `storage.py` method by method** (it lives in
+`app/storage_access.py`'s docstring; `tests/test_storage_access.py`
+fails when a method is added to `MinIOClient` without a line there).
+Every action is on `arn:aws:s3:::<bucket>/*` and nothing else:
+- `upload_file`: `s3:PutObject`.
+- `presigned_url`: `s3:GetObject`. The signing is local, but the
+  browser's GET carries the signer's rights. That covers the logo and
+  vendor documents.
+- `delete_file`: `s3:DeleteObject`.
+- `get_bytes`, `stream_bytes`, `open_object`: `s3:GetObject`.
+- `check_bucket`: `s3:GetObject`, of a key nothing writes. Measured on
+  MinIO 2025-09-07: without `s3:ListBucket`, a missing key answers
+  `NoSuchKey` and a missing bucket answers `NoSuchBucket`. So the check
+  needs only what reads need, while `head_bucket` would have needed
+  `ListBucket`.
+- `list_objects`, `bucket`: `snapshots.py` only. Create, the restore's
+  empty-bucket check and verify all list the bucket. So `s3:ListBucket`
+  is **not** the serving account's: snapshots run in `provision`, as
+  root. The worker's review-cycle records use `upload_file`, which is
+  covered.
+
+**The provisioning step's shape: one compose service, `provision`.** It
+uses the backend's image, `restart: "no"`, and runs
+`python -m app.provision`. It is the only service with
+`x-provision-env`, which is the app's environment with MinIO's root in
+place of the app's storage keys. It runs, creates the bucket if missing,
+writes the `wingrc-app` policy, creates or updates the app's account from
+`.env`, attaches the policy, reads the account back and fails unless it
+is scoped. Then it exits.
+- **On a fresh `docker compose up`:** the backend has
+  `depends_on: provision: condition: service_completed_successfully`, so
+  it runs first.
+- **On a deploy:** `deploy.sh` runs it explicitly, because
+  `up --no-deps` skips dependencies. A provisioning failure stops the
+  deploy before any container is recreated.
+- **Snapshots:** `snapshot.sh` runs in it, and so do `restore-test.sh`'s
+  restore and verify, after provisioning the throwaway stack.
+
+Rejected:
+- **An entrypoint phase of the backend:** the serving container would
+  hold root for its whole life, which is the defect.
+- **A documented command:** owed after every restore and every fresh
+  install, so it gets skipped.
+- **A separate MinIO-only container** (`minio/mc`): the database could
+  not join it, and Jarrod's point was not to do this twice.
+
+**What the database owner's URL needs to join it.** This slice did not
+move it; #142 found the three readers that block the move:
+- **Snapshots** through `docker compose run backend`: done here. They
+  now run in `provision`, which already carries the backend's
+  environment, owner URL included.
+- **The CLI owner override:** becomes
+  `docker compose run --rm --no-deps provision wingrc ...`, the same
+  container.
+- **Migrations and `app_role` at start:** become steps of
+  `app.provision`, before the bucket step, with `depends_on: db`
+  added.
+
+Then `WINGRC_MIGRATION_DATABASE_URL` moves from `x-backend-env` to
+`x-provision-env`. No serving container holds it after that, and
+`backend/start.sh` checks the schema head instead of migrating.
+`app/provision.py`'s docstring says the same.
+
+**`/health`'s `storage_account`.** It is read with MinIO's `accountinfo`,
+which any account may call about itself, through a plain SigV4-signed
+GET (`storage_access.read_account_info`). So the serving process never
+imports the `minio` SDK, whose admin calls need argon2 and pycryptodome.
+- **Fields:** `actions`, `administers`, `beyond_the_app`, `missing`, and
+  `access`.
+- **`access`** is one of: `scoped`; `unscoped: the app's storage account
+  administers the object store (MinIO's root, or an admin policy) ...`;
+  `unscoped: ... granted more than it uses: <action on resource>`;
+  `incomplete: ... lacks <action>`.
+- **What it never shows:** the account name. The access key is half a
+  credential, and `/health` is unauthenticated.
+- **How it is read:** at most every five minutes per process, and every
+  30 seconds while it reads `unknown`. It is reported, never a readiness
+  condition, like `database_role`.
+- **What root reads as:** on root, MinIO reports `admin:*`, `kms:*` and
+  `s3:*` (measured), and the reading says `administers`. That is the
+  case that has to raise the alarm, and it was tested on a real MinIO
+  (below).
+
+**The bucket race is closed, not fixed** (the item "Two first uploads
+into a fresh bucket race", which is now closed). There is no create left
+in the request path: provisioning creates the bucket once, before the
+app starts.
+- **A correction to that item:** it said `_ensure_bucket` ran "on every
+  request". `_build_client` is `lru_cache`d, so it ran once per process.
+- **Why the race was still real:** `lru_cache` does not lock, so the
+  first concurrent requests of a process could each build a client.
+  That is where the race lived.
+
+**An existing deployment keeps working:** its `.env` names root in the
+app's lines.
+- `provision` creates the bucket if needed, says "the app's storage
+  keys are MinIO's root, so no account was made", and exits 0.
+- `/health` then reads `unscoped: ... administers the object store`.
+- The move is `docs/deployment.md`, "Moving a deployment off MinIO's
+  root".
+- `generate-env.sh` now fills `WINGRC_STORAGE_ACCESS_KEY=wingrc-app`
+  and a random secret, instead of copying root's pair.
+
+**FIPS note.** The `minio` SDK encrypts admin payloads with argon2id and
+AES-GCM or ChaCha20, and it is used only in `provision`. A FIPS profile
+has to check what MinIO's FIPS build accepts there (`docs/fips.md`'s
+checklist).
+
+**Bench (2026-11-23, wl-util-1).** Two stacks were built from fresh
+clones by guide step 1:
+- **A**, a fresh install of the branch;
+- **B**, live's shape: `main` (`fe50dca`) on root, then this branch, then
+  the move.
+
+**MinIO's behaviour was measured first** on a throwaway container
+(2025-09-07 release), before any code depended on it. With a scoped
+account:
+- `CreateBucket`, `ListBucket`, `HeadBucket`, `ListBuckets`,
+  `DeleteBucket` and the other bucket were refused;
+- objects written under root were readable, and presigned GETs worked;
+- a missing key answered `NoSuchKey` and a missing bucket `NoSuchBucket`;
+- `accountinfo` worked for any account;
+- `user_add` on an existing account replaced its secret.
+
+**Stack A, the fresh install:**
+- **Each required variable emptied in turn:** compose named all nine.
+  Six are now named through `x-provision-env`, the first anchor that
+  reads them.
+- **`docker compose up` from empty volumes:** `provision` exited 0 with
+  "bucket 'evidence' created", "app account set; policy 'wingrc-app'
+  attached" and "the app's account reads scoped". The backend's start
+  read "bucket 'evidence' is there and readable", and `/health` read
+  `storage_account.access: scoped`, actions
+  `[s3:DeleteObject, s3:GetObject, s3:PutObject]`.
+- **Root's values** are not in the backend's environment (compared by
+  value, never printed).
+- **As the app's account:**
+  - `create_bucket`, `list_objects`, `ListBuckets`, `DeleteBucket`, and
+    reads and writes on a second bucket root made: all `AccessDenied`;
+  - upload, `get_bytes`, `stream_bytes`, `open_object`, presigned GET
+    and delete: all OK.
+- **The snapshot ran in `provision`:** 3 objects. The restore test then
+  provisioned the throwaway stack and restored and verified in
+  `provision`: verdict pass.
+- **A missing bucket** (root emptied and removed it, then the backend
+  restarted): the start refused with "The storage bucket 'evidence' does
+  not exist. The app does not create it; provisioning does: `docker
+  compose run --rm --no-deps provision` ...". `CreateBucket` appeared
+  zero times in the log. Provisioning again recreated the bucket, and
+  the backend came up healthy.
+- **Mutations, inside the container** (CLAUDE.md's rule), each red and
+  then all 23 tests green once undone:
+  - the constructor heads and creates again -> `test_constructing_the_client_makes_no_call`;
+  - the check creates a missing bucket -> `test_a_missing_bucket_..._never_created`;
+  - the verdict ignores admin actions -> `test_root_reads_unscoped_...`;
+  - the policy grants `ListBucket` -> `test_the_app_is_granted_three_object_actions_...`;
+  - provisioning creates on any head error -> `test_provisioning_raises_a_refusal_...`.
+- **Full suite** (audit coverage, floor 1500): 2317 passed, 64 skipped.
+  The five extra skips are the new compose tests, which skip inside the
+  image; all 21 compose tests pass against the checkout, as CI runs them.
+  Ruff is clean.
+- **Frontend** (unchanged by this slice): `tsc -b` and the build passed.
+  vitest passed 617 of 617 three times. A fourth run, the first, had one
+  failure I did not capture, and it has not recurred.
+
+**Stack B, live's move rehearsed:**
+- **At `main`:** `generate-env.sh` copied root into the app's keys, and
+  an object was written under root.
+- **This branch, deployed as `deploy.sh` does** (build, `provision`,
+  `up --no-deps`): `provision` said "the app's storage keys are MinIO's
+  root, so no account was made". `/health` read `unscoped: the app's
+  storage account administers the object store`, actions
+  `admin:*, kms:*, s3:*`. That is the alarm, on a real MinIO.
+- **The move, step by step as `docs/deployment.md` writes it:**
+  snapshot, keep `.env` (0600), empty the two lines, `generate-env.sh`
+  (it printed only the two names), provision ("reads scoped"), recreate
+  `backend` and `worker`. `/health` then read `scoped`.
+- **The object written under root at `main`:** `get_bytes`,
+  `stream_bytes` and presigned GET all returned it under the new
+  account. Upload and delete were OK; `create_bucket` and listing were
+  refused. Root's values are not in the app's environment. A snapshot
+  after the move ran in `provision`.
+- **The way back** (`.env` restored, recreate) read `unscoped` again.
+  **Forward again** read `scoped`: provisioning is idempotent, "policy
+  already attached".
+- **Found by B:** root's reading listed the app's three actions as
+  `missing`, because `s3:*` named none of them. `missing` now honours
+  wildcards, and the root test asserts `missing == []`.
+
+**Teardown:** both stacks' compose bind paths were unchanged, live's
+containers were unchanged, and the clones were removed, except for what
+the bench should not have left:
+- `/var/lib/wingrc-snapshots/wingrc_verify_s3a`: two snapshots of bench
+  data, written there because `snapshot.sh` reads `WINGRC_SNAPSHOT_DIR`
+  from the shell, not `.env`, and I had not exported it;
+- `/home/claude/bench/s3a/.bench/snapshots` and
+  `/home/claude/bench/s3b/.bench/snapshots`, which `snapshot.sh` hands to
+  the image's user (uid 10001, 0700) by design.
+
+All three need `sudo`; none was removed through docker. Since 2026-11-24
+that is one command, `sudo scripts/bench-cleanup.sh`, which covers them.
+
+**Bench C, 2026-11-24: snapshots restored, not just taken (Jarrod's
+question before the merge).** This slice moved snapshots into
+`provision` in the same change that alters the storage credentials, and
+a snapshot is what a failed deploy would be recovered from. Stack A's
+restore test had restored one snapshot taken by the new path. What had
+not been restored was the set this deploy would actually reach for:
+the one taken *before* it, by `main`'s path in `backend`, restored
+after it, by this branch's path. Stack C (`wingrc_verify_s3c`, a fresh
+clone set up by guide step 1) was built in live's shape: `main`
+(`c9e3828`) on root, two orgs whose logos were written under root. Six
+restores, every one passing:
+
+| # | Snapshot | Taken by | Restored by | Result |
+|---|---|---|---|---|
+| 1 | S1, before the deploy | `main`'s `snapshot.sh`, in `backend` | the branch's restore test | pass |
+| 2 | S2, after the deploy | the branch's, in `provision` | the branch's restore test | pass |
+| 3 | S1 | `main`'s | **the recovery procedure in place** (`docs/deployment.md`, "Recovering"): volumes wiped, `provision`, `snapshot-restore` and `snapshot-verify` in `provision`, backend started | pass; `/health` `unscoped` (root, as before the move); both logos read back matching |
+| 4 | S3, after the move | the branch's | restore test, then **recovery in place**, which re-provisions the scoped account from `.env` | pass; `/health` `scoped`; both logos match |
+| 5 | S1 again | `main`'s, before the deploy | **recovery in place into the moved deployment** | pass; `scoped`; both logos match |
+| 6 | S4, after rolling code back to `main` with `.env` restored | `main`'s | `main`'s restore test | pass |
+
+Each verify read: schema head, row counts (63 tables, 10 rows), the
+bytes of each object a row names, and the object set, all `PASS`.
+`SPRS` and `credentials` read `NOT RUN`: the stack had no assessment
+and no stored credential. Live's data has both, which is why the
+landing order now runs the restore test on live (below).
+
+**Rolling the code back to `main` after the move:** with `.env` still
+moved, `main`'s backend started and `/health` read healthy. That is a
+trap, read from `main`'s code and not measured: `main` builds its
+storage client on first use and `_ensure_bucket` then calls
+`create_bucket`, which the scoped account is refused. So every upload,
+download and logo would fail behind a healthy `/health`, and `main`'s
+`snapshot.sh`, which lists the bucket from `backend`, would fail too.
+With `.env` restored first (the guide's way back), `main` served both
+logos, and its snapshot restored (row 6). `docs/deployment.md`'s way
+back now says to restore `.env` before any code rollback.
+
+The teardown left one thing: Stack C's `.bench/snapshots`, uid 10001,
+which `scripts/bench-cleanup.sh` covers (`docs/bench-stack-verification.md`,
+"After a bench cycle").
+
+**Live:** the deploy and the move are separate steps, each with its own
+snapshot. **Between them, the restore test runs on live** twice: on the
+snapshot taken before the deploy (by `main`'s path), and on one taken
+just after it by `provision`. Both pass before the move begins. That is
+the backstop proven on live's own data, SPRS and credentials included,
+before the change that may need it.
+
+**The deploy, 2026-11-25 (UTC), `ce947d1`** (#146, with #144 and #145),
+from `fe50dca`:
+- **01:33, the pre-deploy snapshot**, by `main`'s `snapshot.sh` in
+  `backend`: `20261125T013317Z`, 63 tables, 6224 rows, 35 objects,
+  14,262,636 bytes. 14 kept; `20261119T161156Z` rotated out.
+- **01:34, deployed.** `provision` printed "bucket 'evidence' exists"
+  and "the app's storage keys are MinIO's root, so no account was made".
+  `/health`: `status` `ok`, all three components on `ce947d1`,
+  `storage_account.access` `unscoped: … administers the object store`,
+  `administers` true, `actions` `admin:*`, `kms:*`, `s3:*`. The gate
+  passed it on its second try (the first: worker `unknown`), as decided.
+  Record: `~claude/wingrc-deploys/20261125T013411Z-ce947d143a81`.
+- **01:34, restore test of the pre-deploy snapshot** by this branch's
+  path: schema, row counts (63 tables, 6224 rows), SPRS (3 assessments),
+  object bytes (23 keys a row names; 12 objects no row names, the same
+  count as 2026-11-03's open read, not compared key by key), object set (35), credentials (3, key label
+  `prod-wl-util-1-2026-09-11`), all `PASS`; verdict pass.
+- **01:34, a snapshot through `provision`**: `20261125T013456Z`, the
+  same counts and bytes; `20261119T211704Z` rotated out. **01:35, its
+  restore test**: the same six `PASS` lines; verdict pass.
+
+**The move, 2026-11-25.** Live now reaches MinIO as its own account.
+Two things went wrong in the written procedure first, and Jarrod caught
+both before anything restarted.
+- **The backup's name was not ignored by git.** Step 2 said
+  `cp -p .env .env.pre-storage-account`. `.gitignore` had `.env.*.bak`
+  and `.env.bak`, and its comment said they were there for exactly this
+  kind of file, so the intent was right and the name missed it. Run as
+  written, it would have left live's MinIO root pair, the database
+  owner's password and the Fernet key in an untracked file in a public
+  repo's working tree. Jarrod checked the name with `git check-ignore`,
+  which printed nothing, and used `.env.pre-storage-account.bak`.
+  `.gitignore` now ignores `.env.*` except `.env.example`, and
+  `tests/test_env_names_ignored.py` runs `git check-ignore` over every
+  `.env` name and every `cp .env` target in tracked files.
+- **`generate-env.sh` filled three secrets, not the two the step named.**
+  Run with no arguments, it filled every empty secret it knew, and live's
+  `.env` had no `WINGRC_APP_DB_PASSWORD` line at all, because live sets
+  `WINGRC_DATABASE_URL` outright. It printed
+  `filled: WINGRC_APP_DB_PASSWORD WINGRC_STORAGE_ACCESS_KEY
+  WINGRC_STORAGE_SECRET_KEY`, and the step had said "it prints only the
+  two names", so Jarrod stopped. `docs/deployment.md`'s "Serving as the app role"
+  had already said the script "would add an unused
+  `WINGRC_APP_DB_PASSWORD`" on a deployment like live's; the move's
+  procedure did not carry it. **Nothing read the new value**, checked
+  before any restart without printing one: compose's resolved
+  `WINGRC_DATABASE_URL` was identical to the running backend's and the
+  worker's, and did not contain it. `app_role.py` takes the password
+  from that URL and changes it only when the URL cannot connect.
+  **Recovery, line by line:** Claude first said to blank the line, on the
+  premise that it had been empty; a names-only diff against the backup
+  showed it had been absent, so the line was deleted instead. Then the
+  diff showed only the two storage keys. **`generate-env.sh` now requires
+  the names it fills** (`--fresh` for all of them, refused on an `.env`
+  that has any) and prints what it will fill, absent or empty, before it
+  writes; `--dry-run` stops there (`tests/test_generate_env.py`, which
+  has live's `.env` at the move in shape).
+- **What caught the second was a line saying what the step prints.**
+  Both guides now say every step that changes something says what it
+  prints, and to stop when the output differs.
+
+Then the steps as written, each checked by Claude on the host rather
+than from a pasted result:
+- **18:38 UTC, snapshot** `20261125T183848Z`: 63 tables, 6244 rows, 35
+  objects (the restore-tested set of 01:34 was 17 hours old).
+- **`provision`:** "bucket 'evidence' exists", "app account set; policy
+  'wingrc-app' attached", "the app's account reads scoped".
+- **`docker compose up -d --no-deps backend worker`:** backend healthy;
+  its start logged "wingrc_app authenticates: nothing set" and "bucket
+  'evidence' is there and readable". `minio` and `nginx` not touched.
+- **Checks, by name only:** `/health` `status` `ok`, all three on
+  `ce947d1`, `storage_account.access` `scoped`, actions `s3:DeleteObject`,
+  `s3:GetObject`, `s3:PutObject`, `administers` false. The oldest
+  evidence object a row names (2026-09-09, written under root) read back
+  as the app's account: 228,666 bytes, SHA-256 matching the row's.
+  Root's password is in no variable of the backend or the worker, and
+  neither app key equals root's. Root's user is a six-character name,
+  not a secret; a first substring check flagged every variable that
+  contains it (URLs, and the app's key `wingrc-app`), and was re-run
+  comparing the password and exact values.
+
+The live walk is in #146's body. **`.env.pre-storage-account.bak` is
+deleted when that walk passes** (Jarrod, 2026-11-25). **Walked
+2026-12-01.** Only what was checked is listed.
+- **Reported by Jarrod:** the org logo displays (the presigned path,
+  signed by the new account).
+- **Read from live's nginx log:**
+  - an evidence object stored 2026-11-19, before the move, downloaded:
+    200, 4,221,913 bytes, at 20:21:19 UTC;
+  - a file uploaded in the walk at 20:21:43 downloaded at 20:21:53: 200,
+    536,465 bytes;
+  - the logo request reached the storage host at 20:44:47: 200, 59,302
+    bytes. The SPA's `index.html` is 391 bytes, so this was the image,
+    not a fallback. The object dates from 2026-07-11.
+
+Whether the uploaded file was deleted, and the `/health` step, are not
+recorded. Jarrod accepted the walk as passed. The copy was deleted the
+same day, confirmed absent on the host, and the rotation followed. Until then it is
+the way back. It is not kept "until someone removes it": every item this
+project has left to intent is still on the host.
+
+**Rotating MinIO's root password after the move (2026-11-25).** Root's
+password was in the backend's and worker's environment from install
+until the move, so it is the most exposed secret on the host, and
+nothing serving requests needs it now. Jarrod asked for it to be rotated.
+- **Order: after `.env.pre-storage-account.bak` is deleted, not before.**
+  The copy holds the old root password. After a rotation, its way back
+  would restore a password MinIO refuses, so rotating first would leave
+  the walk without a working way back. The walk is the same day, so the
+  wait is hours.
+- **What could break, and the bench that answered it.** Since the move,
+  MinIO's IAM store holds a user (`wingrc-app`) and its policy. On
+  2026-11-18 it held only its format file, so that rotation never tested
+  them. MinIO's documentation says to keep the root user and change only
+  the password. On wl-util-1, in a throwaway container of live's image
+  (`14cea493d9a3`, `RELEASE.2025-09-07`) on its own volume:
+  - created a bucket, the policy and the user, as live's provision does,
+    and the user wrote an object;
+  - recreated with a new root password on the same volume.
+
+  After the recreate:
+  - the old password was refused and the new one accepted;
+  - the user and its attached policy were there;
+  - the object written before read back with the same SHA-256;
+  - the user wrote and deleted, and listing was refused, as the policy
+    says.
+
+  My first run reported the write refused. The test object had lived in
+  the removed container's `/tmp`, so the run had no file to write;
+  recreated, the write was accepted. Container and volume were removed
+  (counted: 0 and 0).
+- **No `.env` copy for the names-only check.** The move compared `.env`
+  with its backup; for a rotation that backup would itself be a second
+  live copy of the new credentials. `deploy/env-diff.sh SERVICE...`
+  instead compares compose's resolved environment with each running
+  container's and prints names only.
+  - On live, read-only: `no change` for `backend`, `worker`, `minio` and
+    `nginx`.
+  - With `MINIO_ROOT_PASSWORD` overridden in the shell, only
+    `minio: MINIO_ROOT_PASSWORD`. That also shows neither app container
+    holds root's password.
+  - With `WINGRC_STORAGE_SECRET_KEY` overridden: `backend:` that name.
+  - The step that shows the old password refused passes it to
+    `docker compose exec -e` by name, from the shell, never on a command
+    line. Checked on live with the current password (accepted), a wrong
+    one (refused) and the name unset (refused).
+- **The procedure** is `docs/deployment.md`, "MinIO's root password",
+  with each step's output. `minio` and `nginx` are recreated by hand,
+  which `deploy.sh` cannot do. That is the hand step 2026-11-18 also
+  needed, and `deploy.sh`'s named-service recreate is still not built.
+
+**The rotation, run 2026-12-01** (`docs/deployment.md`, "MinIO's root
+password"). One detached script held the old password in its own
+environment, and was passed to docker only by name. It ran steps 1-2,
+waited for Jarrod's step 3, then ran steps 4-6, gated as follows. Nothing
+printed a value; the record is
+`~claude/wingrc-deploys/20261201-minio-root-rotation/`.
+- **Before:**
+  - `storage_account` read `scoped`;
+  - `env-diff` read `no change` on all four services;
+  - snapshot `20261201T204854Z` (63 tables, 6,572 rows, 36 objects);
+  - MinIO accepted the old password.
+- **Step 3 (Jarrod):** `would fill: MINIO_ROOT_PASSWORD (empty)` then
+  `filled: MINIO_ROOT_PASSWORD`, and nothing else. `.env` was
+  `wladmin:wladmin 640` afterwards.
+- **Step 4, the gate:** `env-diff` printed exactly `backend: no change`,
+  `worker: no change`, `minio: MINIO_ROOT_PASSWORD` and `nginx: no
+  change`. The script compared those four lines byte for byte before
+  any recreate.
+- **Step 5:** `minio` and `nginx` were recreated, on MinIO image
+  `14cea493d9a3` both before and after. Provision ended `the app's
+  account reads scoped`.
+- **Step 6:**
+  - `env-diff` read `no change` for all four;
+  - the old password was **refused**;
+  - `/health` through nginx read `ok`, `storage: ok`, `scoped`, with the
+    three object actions;
+  - `restore-test.sh 20261201T204854Z` gave `verdict:  pass`. That set
+    was taken under the old password and restored under the new one.
+- **Jarrod's checks, read back from nginx's access log (22:59-23:00Z):**
+  - **The logo:** the org profile's presigned logo URL was answered 200
+    with 59,302 bytes. The request's path is a bucket key, which only
+    the storage host's server block proxies to MinIO (the app host would
+    answer it with the 391-byte `index.html`).
+  - **Evidence downloads:** three `…/evidence/{id}/download` requests,
+    each 200, with 629,031, 536,465 and 1,686 bytes. The backend reads
+    each object with the app's account. All three objects predate the
+    rotation. Two also predate the storage-account move: one is dated
+    2026-10-05 and one 2026-11-17. The third is dated 2026-12-01 20:21Z,
+    which is before the snapshot.
+- **Closed 2026-12-01.** This was the last default or shared credential
+  the project had listed. The others, each retired earlier, were:
+  - the auth-flow secret;
+  - compose's default credentials;
+  - the database owner serving requests;
+  - the app's use of MinIO root, replaced by its own account.
+
+**Left on the host, each with the condition that removes it**
+(2026-11-25):
+
+| Item | Removed when | By |
+|---|---|---|
+| `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
+| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (above) | Claude runs, Jarrod's `.env` edit |
+| `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
+| Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: the dry run and the real run, both with sudo | Jarrod |
+| The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
+
+### A deployment that stays on root is told only by /health -- recorded 2026-11-24 (Jarrod's question on #146)
+
+**What it does today.** `storage_account: unscoped` is reported, and
+never a readiness condition:
+- `/health`'s `status` stays `ok` and the HTTP status 200;
+- `deploy/health-gate.sh` reads the top-level `status` and the
+  components, so the deploy passes. `tests/test_health_gate.py` holds a
+  body with the storage account unscoped, the database role bypassing
+  RLS and the breached-password list missing, and the gate passes it.
+
+**Why not a readiness condition.** A restart fixes none of the three,
+and a failing `/health` restarts the container in a loop. And a gate
+that refused an unscoped account would refuse live's deploy of #146
+itself, which has to land before live can move.
+
+**Who is told, then, and it is not enough.** Three places, all read
+only by whoever runs a deploy, at the moment of the deploy:
+- `provision` prints "the app's storage keys are MinIO's root, so no
+  account was made", on every deploy;
+- `deploy.sh` prints the `/health` body before "deployed";
+- the backend's start log.
+
+Nobody else is ever told: not msp_admin, and nobody between deploys. A
+deployment that stays on root forever says so in a JSON body and a log
+line, which is the failure this slice set out to end. The
+breached-password list is the same shape. When it is missing, an error
+line goes in the start log and a field in `/health`, and nothing else.
+`database_role` is the third.
+
+**Proposed, as the next slice after the move:** the snapshot banner's
+path (`SnapshotBanner.tsx`), which exists for the same reason, since
+`/health` is read only at a deploy:
+- one msp_admin-only answer listing the deployment's standing problems,
+  each in the banner's words: who acts, and the operator's page. They
+  are the storage account not `scoped` (or `unknown`), the database
+  role not `enforced`, and the breached-password list missing;
+- a banner on every screen until they clear;
+- `deploy.sh` closes with one `WARNING:` line per problem after
+  "deployed", so the deploy record shows them by name, not only inside
+  a printed body.
+
+Not built in #146, so that what Jarrod reviewed is what merges. On live
+it would fire only between the deploy and the move.
+
+**Built 2026-11-25 (branch `health-storage-probe`), with Jarrod's
+answers to the design.**
+- **The probe.** `/health`'s `storage` is the start's bucket check, made
+  as the app's account: a GET of a never-written key, where `NoSuchKey`
+  means the keys sign, the bucket exists and reads are granted.
+  - It is bounded to 2 s and one attempt, and cached 15 s. botocore's
+    defaults are 60 s connect and read with retries, and `/health`
+    holds a threadpool token while it waits. 2 s, not 3, because
+    `deploy.sh` asks with `curl --max-time 3` and the image's
+    HEALTHCHECK times out at 3 s: a slower probe would come back as no
+    body, and the gate's refusal would lose the reason. For the same
+    reason a failed probe skips the account reading (its own 5 s
+    timeout), which then reads `unknown`, never a second line.
+  - The first version set `max_attempts: 1`. botocore reads that as one
+    retry on top of the first try, two attempts in all, and the test
+    reading the client's config caught it (`total_max_attempts: 1`).
+  - **A failure sets `status` to `error` and keeps HTTP 200** (Jarrod: a
+    restart fixes nothing about unreachable storage and would take down
+    a backend still serving everything else). It is the one deployment
+    reading that gates a deploy. The docstring and the guide say what
+    follows: every consumer parses the body, and an uptime monitor that
+    checks for a 200 reports no storage as up.
+- **`deployment_checks.warnings()`** decides what is wrong and fixable.
+  `/health`'s `warnings`, msp_admin's banner
+  (`GET /admin/scheduled-jobs/deployment-warnings`, `DeploymentBanner.tsx`)
+  and `deploy.sh`'s `WARNING:` lines (`deploy/health-warnings.sh`, after
+  the gate accepts, kept in the record) read that one function.
+- **What this entry proposed, changed by Jarrod:** `unknown` is not a
+  line. A store that is not MinIO can never answer the account check, so
+  the line would never clear on a correct configuration. It stays a
+  `/health` field. **The banner's invariant is absolute:** if it shows,
+  something is wrong and someone can fix it. CLAUDE.md's "Banners" now
+  writes the rule down for all three banners: msp_admin only (its own
+  `BANNER_ROLES`, so widening Scheduled Jobs cannot widen it), every
+  screen, not dismissible, recomputed on load and hourly. consultant_admin
+  and c3pao_assessor are excluded by decision: these are facts about the
+  MSP's hosting, not the customer's compliance posture.
+- **What live will show from the deploy: one line,** the breached-password
+  list. It has never shipped ("The bundled breached-password list does not
+  exist"). It is wrong and fixable, by a release rather than the operator,
+  and the line says so. It clears only when a list ships, so the banner's
+  own argument, that a line nobody clears teaches people to ignore the
+  banner, makes shipping the list the next slice.
+  **Superseded before the deploy (Jarrod, 2026-11-27): the list is not a
+  banner line.** By the rule, it does not qualify: the operator cannot
+  fix it, and their only move is turning `pwned_passwords_check` off,
+  disabling a control to clear a warning. It stays in `/health` and in
+  `deploy.sh`'s `WARNING:` lines, where the reader is the operator when
+  they could act. `deployment_checks.banner_warnings` drops
+  `NOT_FOR_BANNER`, and CLAUDE.md's rule now says a line is something
+  the operator can fix, not something only a release fixes or the
+  operator clears by disabling a control. Live's banner is empty on day
+  one, which is the true state.
+  **Walked 2026-12-01 (Jarrod), on #152's deploy (`105819f`).** As
+  msp_admin there was no banner, and the endpoint answered
+  `{"warnings":[]}`. As Test Customer there was no banner, and the
+  endpoint answered `{"detail":"Requires one of: msp_admin"}`. That is
+  the 403's body: the browser shows the body, not the status code.
+  Live's nginx access log has that request at 20:19:09 UTC as 403, after
+  200s for msp_admin. **Reported by Jarrod:** signed in as both, he saw
+  the banner absent and the endpoint's answers above. The optional
+  breached-password change is not recorded as checked.
+- **Bench, 2026-11-26 01:28 to 01:37 UTC, wl-util-1** (`0eb7429`, project
+  `wingrc_verify_hsp`). Each `/health` call was timed from inside the
+  backend:
+  - **Storage working:** 200, `storage` `ok`, account `scoped`, 0.02 s.
+    One warning, `breached_password_list`, which `health-warnings.sh`
+    printed as its one `WARNING:` line.
+  - **MinIO stopped,** so its name no longer resolves: 200, `status`
+    `error`, `storage` `failed: ... (EndpointConnectionError)`, 0.02 s.
+    The account read `unknown: not read` and was not a second warning.
+    The gate refused with `status error: ...; storage failed: ...`, and
+    `health-warnings.sh` printed both lines.
+  - **MinIO started again:** back to `ok` once the 15 s cache ran out.
+  - **MinIO paused,** so it accepts the connection and never answers:
+    2.02 s, `failed: ... (ReadTimeoutError)`. That is the read bound,
+    under the 3 s that `deploy.sh`'s curl and the HEALTHCHECK allow.
+  - **Mutation, made in the container** (`storage.py`'s bound disabled,
+    then a restart, which keeps the container's files): the same paused
+    MinIO held `/health` past the caller's 60 s timeout. Restored and
+    restarted: `ok`, 0.03 s.
+  - **Full backend suite against a database:** 2344 passed. ruff clean.
+  - **Frontend:** vitest 59 files and 624 tests passed on the first run
+    after the install; the build passed.
+  - **Teardown:** no bind path or volume left behind. Live's five
+    containers were unchanged before and after.
+
+### X. Publishing a document attaches it as evidence unchosen -- a hard-rule violation, live ✅ BUILT (2026-10-18)
+
+**Built as the Done entry "Item X: a published document is offered, and a
+person attaches it".** That entry records what the slice decided. The text
+below is the spec as written, kept as it was. One change from it: a
+migration was needed after all (0069, `published_objective_ids`).
+
+**Found in L.4 (2026-10-17).** This is not an inconsistency between two
+designs. It breaks two of CLAUDE.md's product invariants: candidates are
+offered and a person attaches them, and today's state never rewrites
+yesterday's record. `routers/documents.py`'s `publish_document` does two
+things nobody chooses:
+
+1. **Publish attaches.** It links the new version's Evidence row to every
+   tagged objective in every `in_progress` assessment in the org. No one
+   is offered the document; it is simply there.
+2. **Republish moves the evidence forward.** It archives every live link
+   on the superseded version's Evidence and attaches the new one in its
+   place. What an objective's evidence says changes because someone
+   approved a document, not because anyone looked at that objective. That
+   is a silent drift, and it is live in the document path today.
+
+It does not touch `control_state.status` (the docstring says so and that
+holds), so no objective is marked met. What it moves is the evidence an
+engineer and an assessor read when they decide one, and the bundle's
+manifest and implementation page follow it.
+
+**The slice:** documents get L.4's shape.
+- A published version is *offered* on its tagged objectives, and a person
+  attaches it.
+- A republish leaves existing links on the version they name, and says so
+  ("Document version 3 is approved. This evidence stays on version 2 until
+  someone moves it forward.").
+- Moving forward is a deliberate act per objective: a new link, and the
+  old one archived.
+- Audited the way `evidence.list_link` / `list_move_forward` are.
+
+`list_evidence.py` and `ObjectiveLists.tsx` are the pattern. Whether to
+generalise them or write a document twin is decided in the slice, by
+counting what the two share.
+
+**Probably no migration.** Each published version already has its own
+Evidence row naming it (`source_document_version_id`), so publish keeps
+creating that row and stops linking it.
+
+**Decisions the slice has to make and record:**
+- **A superseded document is not like an older list version.** A list's v2
+  was true when it was linked. A superseded policy is no longer in force.
+  So the drift notice for a document should probably be stronger: flagged
+  as superseded in the manifest and the bundle, not just "a newer version
+  exists". It still moves only when a person moves it.
+- **Links already on live.** Every link publish has made so far was made
+  unchosen. Count them first:
+  `SELECT count(*) FROM evidence_state_link l JOIN evidence e ON e.id = l.evidence_id WHERE e.source_document_version_id IS NOT NULL`,
+  split by archived and live. My recommendation is to leave the live ones
+  where they are. Removing them would be its own silent move. The drift
+  notice then shows wherever they now trail. Re-offering them would be the
+  alternative.
+- **Tests that assert the current behaviour**
+  (`test_republish_supersedes_prior_version_and_archives_…` and the
+  publish-links tests). The scenario is still reachable but its outcome
+  changes, so update the assertion and write down why. Do not delete them.
+- **Review-cycle closing attaches too.** `review_cycles.py`'s `close_cycle`
+  links the attestation to every mapped control state. Check it against
+  the same rule in the slice and record the answer. My read: it is
+  different in kind. Closing the cycle is the person's act that produces
+  the attestation for exactly those objectives, and no earlier link is
+  moved. But that is to be said in the slice, not assumed here.
+
+**Size:** smaller than L.4. The link model, drift wording and UI pattern
+already exist. No migration expected and no bundle-layout change beyond
+the superseded flag. Backend: publish/republish, four routes, the
+`publish_document` tests rewritten. Frontend: documents on the objective
+beside lists. One slice, bench-verified like L.4, with the live link count
+taken before the deploy.
+
+### X.1. Documents get a tag editor, and a tag a link rests on cannot be removed ✅ BUILT (2026-10-18)
+
+**Built as the Done entry "Item X.1: documents get a tag editor, and a tag
+a link rests on cannot be removed".** That entry records what the slice
+decided. The text below is the spec as written, kept as it was. Changes
+from it:
+- **Practice keys expand.** A typed practice key expands to its
+  objectives.
+- **The removal check answers in fields.** It returns `reason` and
+  `links` rather than `blocked_by`, and the list's check changed the same
+  way.
+- **The roles are three.** They are `DEFINE_ROLES`, which includes
+  `msp_engineer`.
+
+**Why together.** Item X makes a published document an offered candidate
+on its tagged objectives, but no screen tags a document. `api.ts` has the
+two calls and no component uses them, and live has 0
+`document_objective_tag` rows. Without an editor, X ships dormant: a
+feature reachable only by API. The refusal on its own would be a second
+slice reachable only by API. The editor is what makes X usable, and the
+refusal is the rule it must obey from its first day. Neither is worth
+shipping alone.
+
+**The refusal is L.4's `tag_removal_blockers` rule, for documents.** It
+matters more after X than before. The links are a person's deliberate
+act now, so removing the tag silently narrows what a chosen link rests
+on. Today the link survives, and the objective shows "it is no longer
+tagged with this objective". The record of why it is there goes.
+
+**The slice:**
+- **Backend:**
+  - `DocumentDetailOut` carries `tagged_objectives` as
+    `{objective_id, control_key, objective_key, text}`. Today
+    `tagged_objective_ids` is bare ids, which no screen can show.
+  - `POST …/objective-tags` also accepts `objective_key`
+    (`"AC.L2-3.1.1[a]"`), resolved against the catalog. It is refused when
+    the key matches nothing, or more than one framework.
+  - `document_evidence.tag_removal_blockers(document_id, objective_id)`
+    returns the live links from any version of the document onto that
+    objective, in any assessment.
+  - `DELETE …/objective-tags/{objective_id}` refuses with 409 and
+    `blocked_by`, as `list_definitions` does.
+  - `GET …/objective-tags/{objective_id}/removal` runs the DELETE's own
+    checks (L.10).
+- **Frontend:** a *Tagged objectives* block on the document's Edit/Read
+  tab. Each tag is shown as `AC.L2-3.1.1[a]` plus its text, with a remove
+  control. It works like the list library's tag input: type the objective
+  key, then Add. Removing asks the server first and says what it found,
+  in L.10's dialog form, with no Yes when blocked. c3pao sees the tags and
+  no controls.
+- **Tests:**
+  - Backend (~8): add by key, with an unknown or ambiguous key refused;
+    detail carries keys; refused while a link rests on the tag, with the
+    blocker named; allowed once unlinked; a link in another assessment
+    blocks; the check and the DELETE agree; c3pao refused.
+  - Frontend (~5, item Z's form): rendered tags, add, blocked dialog with
+    no Yes, removable dialog, read-only.
+- **Then:** `NOT_TAGGED` becomes reachable only for a tag removed before
+  X.1. Keep it, and say so.
+
+**Size:** about L.10's.
+- **Editor:** about 100 frontend lines, because it copies the list
+  library's tag input and L.10's dialog rather than inventing a picker.
+- **Backend:** about 60 lines.
+- No migration.
+
+**One slice: yes.** A browsable objective picker over 320 objectives
+would not fit, and would be its own slice if wanted later. The typed key
+keeps it the size of what L.2.2 and L.10 already built.
+
+### Review cycles attach only what attests ✅ DONE (2026-10-19, deployed; both live detaches run and read back)
+
+**Built as the Done entry "Review cycles attach only what attests".** It
+records what the slice found and decided. The text below is the plan,
+kept as it was. Changes from it: the record had to be made findable
+(migration 0070 and the cycle page's *Record* card), and the bundle now
+lists evidence whose links were all archived. The detach archives the
+links (the plan said "removed"; the first build deleted them, and was
+changed before merge).
+
+**Next, ahead of the evidence section cosmetics** (Jarrod, 2026-10-19).
+Two records of reviews that never happened are attached as evidence on
+live assessments, against AC.L2-3.1.1[a] and [c], and the dashboard
+counts them as coverage.
+
+**The rule: attach only what attests.** A `completed` cycle attaches its
+attestation to AC.L2-3.1.1[a]/[c]. A deadline close (`closed_unattested`)
+or an undeliverable close (`closed_undeliverable`) keeps its record and
+attaches nothing:
+- The record is the Evidence row and the cycle with its reviewers.
+- Non-response stays recorded, which is what D.3's §3 wanted kept.
+- It is not filed as an attestation of objectives nobody reviewed.
+
+**What `close_cycle` does today.** The scheduler (`scheduler.py`, past
+`due_at`) calls `close_cycle(status="closed_unattested")`. If no reviewer
+was ever notified, `close_cycle` upgrades that to `closed_undeliverable`.
+Either way it writes:
+- `kind='file'`, `artifact_type='attestation'`;
+- title *"Periodic user/device review -- <date>"*;
+- an HTML body whose outcome line reads *"…without full attestation"* or
+  *"…no reviewer could be notified…, so no review was actually
+  attempted"*.
+
+It links that to [a]/[c] on every in_progress assessment, exactly as a
+completed cycle does.
+
+**The deciding fact: a screen reports what nothing computed** (CLAUDE.md's
+fourth invariant). The dashboard's *blocked objectives* widget
+(`routers/dashboard.py:_blocked_objectives`) treats any link as evidence
+present. So an objective nobody reviewed drops off it the moment a
+deadline close attaches. Other places that read it as an attestation:
+- the control-states evidence count (`routers/assessments.py`);
+- the bundle manifest, which shows only the title and an `attestation`
+  tag.
+
+None of this moves control_state or SPRS.
+
+**On live (counted 2026-10-19, read-only).** There are three cycles,
+each opened by the scheduler and each closed by it a day after `due_at`
+as `closed_unattested` (`review_cycle.closed_unattested`, actor
+`system`). Every reviewer was notified and none attested; each is
+`no_response`. No person completed any of them.
+
+| Record | Org | Linked to | Assessment | Other live evidence there | Status |
+| --- | --- | --- | --- | --- | --- |
+| *…-- 2026-09-13* | Acme MSP | [a], [c] | CMMC L2 Assessment 2026-09-09 | none, none | met, met |
+| *…-- 2026-09-14* | Test Customer A | nothing | (no in_progress assessment) | | |
+| *…-- 2026-09-15* | Winsorlabs | [a], [c] | CMMC L2 Assessment 2026-09-16 | [a]: AC-POL-01 v4 (the X walk); [c]: none | not_met, not_met |
+
+So three of the four links are the only evidence on their objective, and
+the blocked-objectives widget counts each as evidence present.
+
+Acme's two `met` statuses were set by hand on 2026-09-13 at 22:08
+(`control_state_history`), three weeks before the record was linked
+(2026-10-05). The attestation did not make them met, and detaching it
+moves no status. After the detach they are `met` with no evidence
+attached. That is the board's existing "mark met" behaviour, a separate
+question, recorded here so it is not read as a consequence of this
+slice.
+
+**The two existing links: detach them (Jarrod, 2026-10-19).** This
+departs from item X's precedent deliberately. Do not reach for X's rule
+by analogy:
+- **X's links were true evidence, unchosen.** X recommended leaving the
+  links publish had made, because removing them would be its own silent
+  move (live had none in the end). Those links pointed at real approved
+  documents that genuinely were evidence; only the choosing was wrong,
+  and a person could keep or move them.
+- **These links say something false.** Filed against [a] and [c], each
+  record asserts that a review happened, when its own outcome line says
+  it did not. Leaving them is leaving that statement on the assessment.
+  X's question was who chose a true piece of evidence; this one is
+  evidence that is untrue where it is attached.
+
+How the detach is done:
+- **Never silently.** Each link is removed with an audit row on the
+  Evidence that states the reason (the cycle closed at its deadline and
+  no reviewer attested; only what attests is attached), with the cycle,
+  the objective key and the assessment.
+- **The record stays.** The cycle, its reviewers, and the Evidence row
+  with its stored file all stay. The non-response record is preserved;
+  it stops claiming to satisfy an objective.
+- **Not through the evidence ✕.** `routers/evidence.py`'s unlink deletes
+  the Evidence row and its stored file when the last link goes, exempting
+  only a document version's row. Used on these, it would destroy the
+  non-response record. The slice gives an attestation the same
+  exemption. Until it ships, nobody clears these by hand.
+- **One command, per org.** Dry-run by default, listing each link it
+  would remove; `--org-id` explicit; run once for Acme MSP and once for
+  Winsorlabs. It removes only links from `closed_unattested` and
+  `closed_undeliverable` cycles, never a completed cycle's.
+
+**The slice:**
+- `close_cycle` links only when `status == "completed"`.
+- The no-response Evidence row is still written, still reachable from the
+  cycle, and not linked.
+- The tests that assert a deadline close links (`test_review_cycles.py`,
+  the scheduler tests) keep their scenarios. They assert no link and say
+  why.
+- Item X's `test_closing_a_review_cycle_is_a_persons_act_and_moves_nothing`
+  keeps covering the completed path.
+- The existing deadline-closed links on live are detached, as above.
+- New tests: removing the last link leaves an attestation's Evidence and
+  its file; the command removes only deadline and undeliverable closes'
+  links, writes one audit row per link with its reason, and leaves a
+  completed cycle's links and every Evidence row.
+
+Small: the `close_cycle` condition, the unlink exemption, the command,
+and the tests.
+
+**Separately: the widget's "any link means covered" test is weak on its
+own.** `_blocked_objectives` asks whether *any* `evidence_state_link`
+row exists. It did not filter `is_archived`, so a link archived by a
+product's deactivation counted as evidence present (fixed 2026-10-19;
+see "Found while building: four readers counted archived links as
+live"). It does not ask whether the evidence is current either:
+- a list link that has drifted counts;
+- a superseded document version counts;
+- an expired artifact counts.
+
+The deadline-close attestation is one case of the weakness, not the whole
+of it. The widget needs a stated definition of "has evidence". At least
+live links only, and probably the same set the bundle's per-objective
+evidence uses. That belongs with item Z: a screen's count says what it
+computed.
+
+### Evidence section cosmetics: one "Not attached" heading, one template sentence ✅ DONE (2026-10-19)
+
+**Built in the Done entry "The evidence section stops destroying things and stops hiding things".** Item 2's "the server's per-list
+reason stays as it is" did not hold: the reason itself carried the
+instruction, so it now says only "a template: its rows are examples".
+
+**Found on X and X.1's live walk (Jarrod, 2026-10-19).** Frontend only,
+no migration. Small.
+1. **The heading is doubled.** On an objective where a list and a
+   document are both unattached, `ObjectiveLists` and
+   `ObjectiveDocuments` each render *Not attached*, one after the other.
+   It reads as a bug. The heading belongs to the objective's evidence
+   section, not to each source: move it into `EvidenceSection`, drawn
+   once when either has an unattached item, and have each component
+   render only its rows. The bench missed it because no test renders
+   both with unattached items. Add that test, and assert one heading
+   (item Z).
+2. **The template sentence repeats.** Each template list's not-attached
+   sentence ends with `list_evidence.py`'s reason, "a template: its rows
+   are examples. Adopt it into an org and fill it in", so three
+   templates give three near-identical paragraphs in a row. Say it once
+   for the templates together; the server's per-list reason stays as it
+   is.
+3. **L.10's remaining items: none.** Items 1 and 2 were closed by X.1,
+   and item 3 was cleared by the live walk.
+
+### Archived evidence stays visible on its objective ✅ DONE (2026-10-19, design (2))
+
+**Built in the Done entry "The evidence section stops destroying things and stops hiding things", as design (2):** Jarrod settled it.
+"Replaced by X" exists only when a person names it at deactivation. **This
+entry's first claim was wrong:** archived evidence did not vanish. The
+objective's list (`routers/evidence.py:list_evidence`) had no `is_archived`
+filter, so it showed archived links as live -- and so did three other
+readers. The text below is the plan as written.
+
+**Jarrod, 2026-10-19. Written up only; nothing here is built.** Today,
+evidence archived by a product's deactivation vanishes from its
+objective (`EvidenceSection.tsx` lists live links only). He wants it
+shown greyed and labelled, so that a tool removed with nothing put in
+its place is *evident* rather than silent. The bundle already does the
+minimum (2026-10-19): evidence whose links were all archived is listed
+under *Unlinked Evidence › Links archived*, with the objectives, the
+date and the reason. This item is the objective's own display.
+
+**Two forms, and only the first may be computed:**
+- **"(Archived)": the alarm case, unambiguous.** The objective's links
+  were archived and nothing live covers it. Show the artifact greyed
+  with its archive date and the reason the rows record, and the
+  objective reads as having no current evidence.
+- **"(Replaced by X)": not inferred, ever.** Heimdal out and Defender in,
+  both covering the objective, *looks* like a replacement and might not
+  be one: a different scope, a different configuration, an overlap
+  planned for months. The product does not assert an inference as fact
+  anywhere else, and a bundle an assessor reads is the worst place to
+  start.
+
+**Two honest designs; the trade:**
+1. **Show both, claim nothing.** "Heimdal (archived 12 Sep)" greyed
+   beneath "Defender (active)" on the same objective. A reader sees the
+   replacement; the product never says it. Cheap, and never wrong.
+2. **Make it a person's act.** Deactivating a product asks whether
+   something replaces it. "Replaced by Defender" then means someone said
+   so, with a name and a date, and a bundle can carry it as a statement
+   rather than a guess. More work, and it adds a step to deactivation.
+
+**Recommendation (the brief's): (2) if the phrase is ever to appear in an
+assessor bundle, (1) otherwise.** (1) is a prerequisite for (2) either
+way, since the greyed display is the same; build (1) first.
+
+**The reason a link was archived must be said, not assumed to be a
+deactivation.** Since 2026-10-19 there are two:
+- a product's deactivation (`archived_by_product` set);
+- the detach of an unattested review cycle's record (no product; the
+  audit row `evidence.attestation_detach` gives the reason). Acme's and
+  Winsorlabs' AC.L2-3.1.1[a]/[c] will show this.
+
+Moving a list or document link forward also archives the old one, but
+that objective has the newer link live, so the drift display (L.4, X)
+covers it, not this. Read the reason from the rows, as the bundle's
+manifest does (`bundle_service.py`), not by guessing.
+
+**Reactivation, designed with it rather than after it.**
+`engine.activate_org_product` restores links it archived (by
+`archived_by_product`) and sets the restored states to `needs_review`.
+The display then:
+- shows the restored artifact as live again, not greyed: its link is
+  live;
+- relies on the objective's `needs_review` badge for "re-confirm this is
+  still current"; the display adds no second warning for it;
+- does not restore a link the detach archived. That link has no
+  product, so no reactivation finds it (2026-10-19), and it stays
+  greyed.
+
+**What it touches:**
+- **The blocked-objectives widget**
+  (`routers/dashboard.py:_blocked_objectives`) counted any link, archived
+  included, as evidence present. An objective whose only evidence is
+  archived must read as having none. **Fixed the same day,** with the
+  control-states `evidence_count` and two other readers ("Found while
+  building: four readers counted archived links as live", above; the
+  test is `test_evidence_links.py:test_counts_and_widgets_read_live_links_only`).
+  *Corrected 2026-11-17:* this bullet kept the present tense for four
+  weeks, and the readiness bars' brief took it as current. Currency
+  (a drifted list, a superseded document) is still not part of "has
+  evidence"; that stays with item Z.
+- **The readiness bars** (built 2026-11-17; "The readiness bars" below).
+  An objective whose only evidence is archived reads **empty** on the
+  Evidence segment, with the archived artifact visible beneath it in the
+  drawer. Its Evidence rule cites this entry's definition (live links
+  only; archived shown, never counted) rather than writing its own.
+
+**Not in this item:** any change to `control_state.status` or SPRS
+(deactivation already sets `needs_review`); inferring replacement in any
+form.
+
+### The readiness bars: Implementation | RACI | Evidence on every objective -- built and deployed 2026-11-17
+
+**What Jarrod asked for (2026-10-19).** *"A Completion status by Control
+which would figure a complete control one that has RACI Assignment,
+Implementation statement, and evidence attached"*, then *"a thermometer
+[Implementation | RACI | Evidence] where each section is either Green
+(Good) / Yellow (Partial) / Red (Empty)"*, on the objective row. A brief
+dated 2026-10-18 held it, and two entries referred to it, but this file
+had no entry until this one. A brief is not in the repo, so this entry
+is the record.
+
+**Jarrod's decision, 2026-11-17: the same three segments apply to every
+objective, whatever its responsibility.** A provider-satisfied objective
+still needs a statement, an owner and evidence to read complete. His
+reasons: an assessor doesn't care who provides a control; they want to
+read how it is done and see proof. And a bar that means different things
+on different rows cannot be scanned, which defeats having one.
+`responsibility` stays in the payload and on the row. **It does not
+change the rule. Do not add a responsibility-aware variant later as an
+improvement.** The rule function, `frontend/src/lib/readiness.ts`'s
+`readiness`, takes no `responsibility` and no `status`, so the decision
+is in its signature as well as here.
+
+**The rules.** Each state has a mark as well as a colour: hollow
+(empty), half (partial), full (complete).
+
+| Segment | Empty (red) | Partial (yellow) | Complete (green) |
+|---|---|---|---|
+| Implementation | no statement | `draft` | `reviewed` or `approved` |
+| RACI | no letter held | a letter held, but R or A missing | R and A both held |
+| Evidence | no live link | **none** | at least one live link |
+
+- **Implementation** maps the statement vocabulary as it is. A status the
+  vocabulary does not have reads empty, never complete (the database's
+  check constraint refuses one today). A statement whose body is blank
+  reads by its status: the drawer never saves a blank body, and live
+  had none on 2026-11-17, but the API would accept one. Recorded, not
+  handled.
+- **RACI: R and A, the brief's reading, kept after checking live.** Live
+  on 2026-11-17 held 70 assignments, every one an R, on 70 objectives,
+  one holder each; no objective held an A, a C or an I, and the other 570
+  had none. Every picker starts at R, so live's usage shows the default,
+  not a decision that A is unneeded. Under this rule no objective on live
+  reads complete on RACI today: 70 partial, 570 empty. Not checked: that
+  there is exactly one A. C and I count toward partial and are never
+  required.
+- **Jarrod, 2026-11-17: keep the rule. Do not change it to R-only.** The
+  bar is telling the truth: no accountable party has ever been assigned
+  on this deployment, and CMMC needs one. A rule softened to match
+  incomplete data would hide the gap the bar's first run surfaced. The
+  defect is upstream of the bar, in the picker's default, which made A
+  something nobody was ever asked for: "The RACI picker defaults to R, so
+  nobody is asked for an A" (Planned). As real assignments are made, the
+  segment reads complete, which is the behaviour wanted.
+- **Evidence has two states, not three.** Jarrod asked for three colours;
+  a segment that is really binary gets two. A yellow that never fires is
+  clutter, and a yellow with an invented meaning is worse, because people
+  read significance into it. Live links only, by "Archived evidence stays
+  visible on its objective"'s definition: archived links are shown on the
+  objective and never counted. **The one honest yellow considered:**
+  every live link drifted or superseded (a list moved on, a document
+  republished). Not built: it is a second definition of "current", which
+  is item Z's, and the drift notices already say it on the objective.
+  Jarrod's to overrule.
+- **`needs_review` is not a bar state.** The objective's badge says it,
+  and the bars add no second warning. A `needs_review` objective with all
+  three present reads complete on all three.
+
+**The brief's trap had already been closed.** It asked whether
+`evidence_count` counts archived links, warning that an archived-only
+objective would read green if so. It does not, and has not since
+2026-10-19: `routers/assessments.py:list_control_states` filters
+`is_archived`, as the blocked-objectives widget does, and
+`test_counts_and_widgets_read_live_links_only` asserts both. The brief
+had read the archived-evidence entry's bullet, which kept the present
+tense after the fix landed the same day; that bullet is corrected.
+**The brief's error is what found both stale bullets** (Jarrod,
+2026-11-17). It grounded a claim about current behaviour in a roadmap
+entry instead of the code. That is the inverse of the convention these
+records assert: what the code does today is read from the code, and an
+entry says where to look. Checking the brief's claim against the code
+showed the bullet and a second sentence about the widget had both been
+stale for four weeks. **Its pair, the same day:** Jarrod's note merging
+#103 read live's 70 R assignments as seventy assignments; the audit log
+shows two actions ("The RACI picker defaults to R", Planned). Both are a
+brief over-reading evidence it had not checked. One took a roadmap entry
+for the code, and the other took a row count for a count of choices.
+`evidence_count` had no reader in the frontend before this (it was in
+`types.ts` only), so no second meaning had grown on it.
+
+**What changed:**
+- `ControlStateOut.raci_letters`: the distinct letters held on the
+  objective, sorted. One query for the whole assessment, joined on it.
+- `lib/readiness.ts` holds the rules; `ReadinessBar.tsx` draws them at
+  the start of the row's badges, as one joined bar.
+- A RACI change in the control drawer now refetches the board's rows on
+  close, as an evidence change already did, so the bar does not go
+  stale. A statement save already updated the row in place.
+
+**What it does not do.** No change to `control_state.status` or SPRS.
+The bars read and decide nothing:
+`test_readiness_payload.py:test_the_bars_read_and_decide_nothing`
+asserts both, around a read and around assigning the letters a segment
+reads.
+
+**Colour is never the only cue** (V and V.1). Each segment has its name
+(Impl, RACI, Evid), a mark (hollow, half, full), and its state in words
+as its `aria-label` and hover title, for example "RACI: partial (R held;
+no A)". Measured with WCAG 2.x, as `styles.css` records beside `.rb-seg`:
+- text and mark on fill: complete 10.35:1, partial 7.21:1, empty 10.22:1;
+- the fills alone against white are 1.30, 1.11 and 1.34:1, so a fill is
+  never the boundary. Each segment's border is its text colour, at 13.43,
+  7.99 and 13.65:1 against white (3:1 is the floor for a non-text
+  element).
+
+A greyscale screenshot of the board shows the three states apart by
+their marks.
+
+**Cost, measured on a bench copy of live.** Live's `20261116T031703Z`
+was restored into a throwaway project. `GET …/control-states` for its
+320-objective assessment went straight to the backend. Each run was 10
+warm-up requests, then 200 sequential, then 200 at concurrency 10 and
+200 at concurrency 25. Main and the branch alternated on the same copy,
+two rounds each. Concurrency stopped at 25 because the bench shares its
+host with live; Q.0's collapse point (50 to 100) was not re-measured.
+
+| Data | Build | Sequential median | Concurrency 25, median | Throughput at 25 |
+|---|---|---|---|---|
+| As restored, 70 RACI rows | main | 22.7, 23.1 ms | 632, 648 ms | 39.4, 37.5 rps |
+| | branch | 23.7, 24.0 ms | 648, 684 ms | 38.1, 36.2 rps |
+| Every objective given A, R, C and I: 1,350 rows | main | 22.2, 22.9 ms | 635, 621 ms | 39.4, 39.6 rps |
+| | branch | 27.0, 26.9 ms | 747, 749 ms | 32.1, 33.0 rps |
+
+- On today's data the cost is about 1 ms a request.
+- At the worst realistic volume it is about 4 ms, and about 17% of
+  throughput under concurrency.
+- **The first version cost about 3 ms on today's data, and the reason
+  was the filter, not the rows.** It selected letters by an `IN` list of
+  all 320 row ids: 1.92 ms for the query alone, against 0.33 ms joined
+  on the assessment, measured with both returning the same 72 rows. It
+  was changed before the figures above.
+- **Found, not fixed:** the contributors query in the same function uses
+  the same 320-id `IN` list, so it probably costs the same 1.5 ms or so
+  for nothing. It predates this slice. If the remaining 4 ms at volume
+  matters, an `array_agg` grouped per objective would return 320 rows
+  instead of 1,350; it was not tried.
+
+**What the bars showed on live's copy.** On the assessment measured:
+249 objectives empty on all three, 70 empty / partial / empty (R
+without A), and none complete except one made on the bench for the
+screenshot.
+
+**AC.L2-3.1.1: six objectives marked `met`, every one empty on
+Implementation and Evidence.** Two of them, [a] and [c], have only
+archived evidence: the unattested review cycle's detached records. The
+badges say Met, and the bars say nothing stands behind it. This is the
+first concrete instance of "The rule that nothing is met without
+evidence has no code behind it" (Planned), which recorded the gap in the
+abstract on 2026-11-02: no code stops a `met` with nothing attached. A
+read-only display made it visible on live, deciding nothing. That entry
+points back here.
+
+**Tests and checks.**
+- `frontend/src/lib/readiness.test.ts`: every segment's cases written
+  out, per state, including:
+  - that Evidence has no partial;
+  - that an unknown statement status never reads complete;
+  - that a provider-satisfied objective with no statement reads empty;
+  - that the four responsibilities give the same bar;
+  - that `needs_review` changes nothing.
+- `ReadinessBar.test.tsx`: on the rendered row:
+  - the archived-only case reads empty, with its words;
+  - every segment's words, title and label;
+  - a mark on every state;
+  - provider-satisfied with no statement reads empty, with "MSP" still
+    shown;
+  - the badge is the only word for `needs_review`.
+- `backend/tests/test_readiness_payload.py`:
+  - the letters are distinct and sorted;
+  - they cost one query, asserted by counting statements that touch
+    `raci_assignment` with every row holding a letter;
+  - status and SPRS are untouched.
+- **Mutations, each seen red:**
+  - Backend: `.distinct()` removed; letters not returned; one query per
+    row.
+  - Frontend:
+    - Evidence given a partial;
+    - RACI complete on R alone;
+    - a draft reading complete;
+    - provider-satisfied excused from Implementation;
+    - the words removed, so colour is the only cue;
+    - `needs_review` folded into a segment.
+- **Bench (wl-util-1, `dd4196b`):**
+  - full backend suite 2116 passed, 19 skipped; ruff clean;
+  - frontend `tsc -b` clean, vitest 543 passed, build clean.
+- Screenshots at 1366×768: complete on all three, empty on all three,
+  the realistic screen, the archived-only row, and the screen in
+  greyscale (https://claude.ai/artifact/6os7ZeEugjV6Wz4mjhHr6C).
+
+**Jarrod's walk.** Open an assessment board and see whether the bars
+tell him something the badges did not. If they don't, the segments are
+measuring the wrong things, and that is worth hearing before more is
+built on them. **RACI reading partial or empty everywhere is a finding,
+not noise,** and its fix is upstream of the bar (above). **Walked
+2026-11-17:** Jarrod reports the bars look good and work as he imagined
+they would.
+
+**Deployed 2026-11-17** at `6cc2377` (#103), by `deploy/deploy.sh`,
+after snapshot `20261117T021450Z`. `/health` read `6cc2377` for all three
+components, snapshot count 14. Record:
+`~claude/wingrc-deploys/20261117T021646Z-6cc2377a269a/`. Its scan read
+backend 402 findings, 177 distinct, 0 critical, 126 high, and nginx 241,
+148, 1, 57. Against 11-12 the backend rose by 9 findings and 5 distinct,
+with no high or critical change. The cause has not been read out of the
+package lists, so none is given.
+
+### The evidence ✕ deletes the artifact, unaudited, and says "Remove" ✅ DONE (2026-10-19)
+
+**Fixed in the Done entry "The evidence section stops destroying things and stops hiding things":** it is a detach that archives the
+link, keeps the artifact and audits, through one path shared with the CLI.
+Counted on live before the deploy, it had destroyed nothing yet.
+
+**Recorded 2026-10-19, while building "Review cycles attach only what
+attests", which fixed one narrow case of it.** The objective's evidence
+✕ (`EvidenceSection.tsx`, title *Remove*, no confirmation) calls
+`routers/evidence.py`'s `delete_evidence`:
+- It deletes the link, and when that was the artifact's last link it
+  deletes the Evidence row and the stored file too.
+- It writes no audit row (first noted, as one line, in L.4's "Found,
+  not fixed").
+- It reads as detaching evidence from one objective, and can destroy the
+  artifact for every objective and every assessment.
+
+Exempt so far: a published document version's record (item X) and a
+review cycle's record (2026-10-19). Those exemptions are not the fix.
+The fix decides what *Remove* means (detach only, with the artifact kept
+until someone deletes it deliberately, or a delete that says so), and
+gives every path an audit row.
+
+### Y. A test that models.py's CHECK constraints are the database's ✅ DONE (2026-10-19)
+
+**Built in the Done entry "The evidence section stops destroying things and stops hiding things"**
+(`tests/test_model_check_constraints.py`). First run: no drift across the
+54 CHECKs. Mutation-checked both ways.
+
+**Found in L.4 (2026-10-17).** `models.py`'s `ck_evidence_artifact_type`
+had been missing `attestation` since migration 0045, five weeks, and
+nothing noticed. Nothing compares the two. The tests run against the
+migrated schema (`conftest.py` runs `alembic upgrade head`), so the model's
+copy of a CHECK is never exercised at all. It is documentation that
+compiles. Alembic's autogenerate does not compare CHECK constraints
+either, so `alembic check` would not have caught it. A model copy that
+drifts misleads the next reader in exactly the way the attestation one
+could have: a new artifact type added to the model alone would pass
+review and fail on the first insert in production.
+
+**The test (one integration test, general over every table):**
+- In the migrated test database, create a scratch schema.
+- Run `Base.metadata.create_all` into it, via `schema_translate_map`.
+- Read `pg_constraint` (`contype = 'c'`) with `pg_get_constraintdef` for
+  both schemas, keyed by (table, constraint name).
+- Assert that the name sets match in both directions and that each
+  definition is identical.
+
+Comparing two strings Postgres itself produced avoids hand-normalising
+expressions. Postgres rewrites `IN (…)` to `= ANY (ARRAY[…])` and adds
+casts and parentheses, and a test that parsed `sqltext` would be fragile
+in exactly the way this one must not be. Drop the scratch schema after.
+Mutation-check it before trusting it: remove one value from a model CHECK
+and watch it fail with the table, the name and both definitions in the
+message.
+
+**What it will find on its first run is the real work.** Attestation is
+fixed; others may not be. Fix each one in the direction of the database
+(migrations are what live runs), unless the model is the one that is
+right, in which case that fix is a migration and its own decision. Each
+is decided on its own, not swept up in a batch, and each is reported.
+
+**Size:** small. One test file of roughly a hundred lines, plus whatever
+drift it turns up. Things to confirm while building: that `create_all`
+into a second schema works with pgvector's type (it lives in `public`,
+which stays on the search path), and that no model CHECK is unnamed (an
+unnamed one gets a different generated name each side, so the test should
+require names). Unique constraints, indexes and FK `ondelete` drift the
+same way and could use the same comparison. They are a follow-on, not
+this item.
+
+### The with-research generate timed out at 60 s on live -- found 2026-12-01, branch `long-route-window`
+
+**Closed 2026-12-02 by the generate as a job** ("The baseline generate
+runs in the worker", above): the generate routes queue and return, so no
+window applies. What follows is the entry as it stood.
+
+**Not fixed: #154 moved the failure from 60 s to 300 s.** On the
+2026-12-02 measurement below, a run with about six pages or fewer now
+finishes. A longer run still gets a 504, at 300 s instead of 60 s; ten
+pages needs about 408 s. Until the generate is a background job, do not
+read anything here as "generates work".
+
+**The defect.** nginx's 300 s window was an exact-match location,
+`location = /api/admin/products/import/from-documents`. Three other routes
+wait on something outside the database and fell through to `location
+/api/`, which has nginx's default 60 s `proxy_read_timeout`:
+- `from-documents-with-research`;
+- `research/suggest-urls`, a model call;
+- `research/fetch`, up to ten other sites.
+
+The first two have a product id in the path, so no exact match could
+reach them without regex locations, and this config has none. A plain
+generate took 154 s on live on 2026-11-19. A with-research generate
+would therefore get a 504 at 60 s while the backend finished, billed the
+model calls, and threw the result away. Nobody had tried one on live.
+
+**The sibling: the 1 MB upload limit** (below, "On live, an evidence
+file over 1 MB is refused by nginx"). The defect is the same, in the same
+file: one route set by exact match, and its siblings left on a default
+nobody chose. That one was found when Jarrod hit a 413, and this one
+before anyone hit it. The 2026-11-19 entry below named this timeout as
+"Not measured".
+
+**Reproduced 2026-12-01 against live's running nginx image**
+(`b424d0de9e42`, #153), on wl-util-1, on an isolated network. The
+upstream was a stub, answering as `backend` and `minio`, that sleeps
+75 s, so no app, database or model call was involved:
+
+| Route | Live's image | The fix (`2633bbb`) |
+|---|---|---|
+| `import/from-documents` | 200 after 75.0 s | 200 after 75.0 s |
+| `{id}/import/from-documents-with-research` | **504 after 60.1 s** | 200 after 75.0 s |
+| `{id}/research/suggest-urls` | **504 after 60.1 s** | 200 after 75.0 s |
+| `{id}/research/fetch` | **504 after 60.1 s** | 200 after 75.0 s |
+| `/api/orgs` (not run on live's image) | | 504 after 60.0 s |
+
+nginx's own log named each 504 `upstream timed out ... while reading
+response header from upstream`. The containers and network were removed
+(counted 0 and 0), and so were the bench clone and image.
+
+**What #154 changed, for the class: the window, not the generate.**
+- **nginx:** the window is now a prefix, `location /api/admin/products/`.
+  It covers all four routes and leaves the rest of `/api/` at 60 s. The
+  `/api/orgs` row shows that: it still gets a 504 at 60 s.
+- **How a route gets the window without anyone remembering:** a route
+  that waits outside the database already has to call
+  `db.end_transaction` before the wait (CLAUDE.md). So
+  `tests/test_long_route_window.py` finds the waiting routes by that call
+  and models nginx's choice of location: an exact match, else the
+  longest prefix. It then fails on any waiting route that gets less
+  than 300 s.
+  - The test also writes the four routes out, and refuses a regex
+    location, which its model of nginx does not cover.
+  - Its precondition places `/api/health` under `/api/` at 60 s. That
+    precondition caught its first draft: `/api/`'s body holds
+    `${WINGRC_BUILD_SHA}`, so a brace-free pattern skipped the location,
+    and every API path looked as if it went to `/`.
+  - **Mutation:** against `main`'s `nginx.conf` it fails, naming exactly
+    the three routes, each at `/api/` with 60 s and 60 s.
+- **What the prefix costs:** every other `/api/admin/products/` route also
+  gets 300 s. A request to one of those that hangs holds its connection
+  for up to five minutes, not one. Those routes are msp_admin or
+  consultant_admin only, and few. Exact matches would avoid this, but
+  they cannot reach a path with an id in it.
+- **Deployed 2026-12-02** (#154, `403cfa7`, snapshot `20261202T182356Z`
+  first, `deploy exit 0`; nginx scan CRITICAL 0). The same stub repro
+  was then run against live's new nginx image (`27c3873c9100`). All
+  four routes returned 200 at 75.0 s, and `/api/orgs` returned 504 at
+  60.0 s. Cleanup counted 0 containers and 0 networks.
+
+**300 s does not hold a with-research generate, and is not raised to fit.**
+That route makes the document's model call and then one call per
+approved page, in sequence, up to `MAX_PAGES_PER_RUN = 10`.
+
+**Measured on live, 2026-12-02**, with live's key and model
+(`anthropic:claude-sonnet-4-6`), on RocketCyber's CRM, the one product
+with a CRM document stored:
+
+| Call | Time | In | Out |
+|---|---|---|---|
+| suggest-urls (its own request) | 11.7 s, then 10.7 s | 61 chars | about 2,000 chars |
+| the document (in the generate) | **66.2 s** | 19,542 chars | 16,253 chars |
+| one page (in the generate) | **34.2 s** | 11,681 chars | 7,949 chars |
+
+- **How it was timed.** Not from the route's log: live has never run a
+  with-research generate. It holds no `web_research` documents, and the
+  backend's log since #153's restart has no generate in it. A run
+  through the route needs `research/fetch` to store pages first, which
+  writes rows, and an admin's session. Instead, the same functions the
+  routes call (`suggest_documentation_urls`, `fetch_url_safely`,
+  `extract_web_text`, `ingest_document`, `ingest_web_page`) ran inside
+  live's backend container, with each model call timed. Nothing was
+  written: no row, no stored object, no audit row. The script is
+  `.scratch/time_research.py`, kept outside the repo.
+- **What it means for the window.** The document took 66 s, and each
+  page adds about 34 s. So 300 s holds about six pages. Ten pages needs
+  about 408 s. That total is extrapolated from one page call; only the
+  two calls above were measured. On 2026-11-19 a different document
+  took 154 s. That leaves room for about four pages. The document call
+  alone varies by more than 2x with its input, so no fixed window fits
+  every run.
+- **The research step rarely finds a page.** Across two
+  `suggest-urls` runs the model proposed 16 URLs. One fetched (11,631
+  characters). The others answered 404, did not resolve, or reset the
+  connection. So a with-research run today mostly has no pages, and
+  then it is a plain generate. That is a separate problem, recorded
+  here and not addressed.
+
+The window therefore stops a 504 at 60 s; it does not make the route
+finish. The way out is the generate as a background job ("Where this
+is going", in the next entry), not a larger number. T.2's
+recommendation pass adds per-row reasoning and citations to the
+document call, so T.2 cannot ship before that job (Jarrod agreed,
+2026-12-02).
+
+### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
+
+**The first defect found that degrades the product for everyone at once**
+rather than reporting something wrong (the brief, 2026-11-18). It will
+matter the day there are two users.
+
+**What happens.** The Tool Import wizard's generate routes,
+`POST /admin/products/import/from-documents` and the research route, are
+`async def`. Inside the handler they call `ingest_document`, and with it
+the AI provider's synchronous `complete()`. That runs on the event loop
+itself. The image runs one uvicorn process with no `--workers`. So for
+the whole model call, which is minutes on a real CRM, no other request
+on the deployment is served: no page loads, no saves, no `/health`.
+
+**Measured, not inferred** (bench `wingrc_verify_1118e`, `cb1388f`). The
+production app served as the image serves it, with the provider
+replaced by a stand-in whose `complete()` blocks for 20 s:
+
+| `/health` | Answer |
+|---|---|
+| before, three calls | 334 ms (the first after startup), 4 ms, 3 ms |
+| sent 2 s into the generate | **18.1 s**, answered as the generate ended (+0.0 s) |
+| after | 3 ms |
+
+The reading from the code was right. TestClient cannot show this, which
+is the earlier `get_current_user` lesson. It takes a second request
+during a real blocking call.
+
+**How far it reaches: thirteen routes are `async def` over a synchronous
+`Session`.** Of the fifteen `async def`s in the routers and `main.py`,
+the other two are the diagram routes' shared helper and an audit
+middleware that does no blocking work.
+- **The seven in `routers/admin_products.py`.** The two that call the
+  model block for the model call. The rest block for their database and
+  storage work.
+- **The six upload routes:**
+  - `evidence.upload_evidence` and `collect_task_evidence_file`;
+  - `orgs.upload_logo`, `upload_network_diagram` and
+    `upload_data_flow_diagram`, with their shared `_upload_diagram`
+    helper;
+  - `scope.import_dry_run`.
+
+  Each blocks for its database work and its synchronous MinIO upload.
+  That is up to 50 MB of evidence, so seconds, not minutes. It is the
+  same class of defect.
+
+**Fixed 2026-11-19 (branch `async-routes-sync`).**
+- **The thirteen are `def`,** as every other route is, and read an
+  upload with `file.file.read()`. Nothing else in them changed.
+- **`tests/test_route_concurrency.py`** reads the routes the app
+  registered, not the source, so a route added next year is checked the
+  day it is added. It fails on any `async def` endpoint, and on any async
+  dependency but `get_current_user`, whose reason is written beside it.
+  A precondition compares the routes it walked with the route decorators
+  in `app/`, read by parsing, so a FastAPI change in how included routers
+  nest cannot empty the check. Both mutations went red: `upload_logo`
+  put back to `async def`, and `get_session` made async.
+- **`get_current_user`'s docstring** said every other dependency and
+  endpoint was a sync `def`. That was false for these thirteen. It is
+  true now, and it names the test.
+
+**What the fix costs: the work moves to the threadpool, not away.**
+anyio's threadpool has 40 tokens, and a `def` handler holds one while it
+runs. So a generate holds one for the whole model call, minutes on a
+real CRM. "Every request freezes" becomes "one token is held for
+minutes": a large improvement, not a free one (the brief, 2026-11-19).
+
+**Measured** (bench `wingrc_verify_1119a` on main at `4340269`, then
+`wingrc_verify_1119b` and `_1119c` on the branch at `44bb1a3`; FastAPI
+0.162.0, Starlette 1.10.0, one uvicorn process; model call held 20 s).
+`/health` was polled back to back throughout. A bench-only async route
+read anyio's borrowed tokens and the pool's checked-out connections from
+the loop.
+
+| Load | `/health` worst, main | `/health` worst, branch | Peak tokens / connections (branch) |
+|---|---|---|---|
+| 1 generate | **20.1 s** | 0.05 s | 2/40, 1/40 |
+| 5 generates | -- | 0.02 s | 5/40, 5/40 |
+| 20 generates | -- | 0.05 s | 21/40, 21/40 |
+| 39 generates | -- | 0.07 s | 40/40, 40/40 |
+| **40 generates** | -- | **20.1 s** | 40/40, 40/40 |
+| 45 generates | -- | 20.2 s | 40/40, 40/40 |
+| 5 uploads of 49 MB | 0.77 s | 0.05 s | 5/40, 5/40 |
+| 10 uploads of 49 MB | 2.35 s | 0.06 s | 10/40, 10/40 |
+
+- **Where it stops being fine: exactly 40.** At 39 generates, `/health`
+  takes the fortieth token and answers in milliseconds. At 40, it waits
+  for a generate to finish (20 s here, minutes in production), and so
+  does every other request. Generates past 40 queue too: at 45, five
+  took 40 s.
+- **Each generate also holds a pool connection for the whole model
+  call.** Connections tracked tokens one for one, 40/40 at 39 generates.
+  So a long generate holds one of the 40 tokens *and* one of the 40
+  connections. A second change the same day freed the connection
+  (below).
+- **Uploads hold a token for the handler, not for the transfer.** Ten
+  clients sent 20 MB each at 1 MB every 0.4 s. While they were sending
+  (8 s), tokens read 0 in every sample but one: 8 at t+2.0 s, Starlette
+  writing spooled chunks to disk through the threadpool, a moment each.
+  All ten tokens and ten connections were held only at the end, for
+  about 0.5 s, while the handlers read the spooled file, wrote to MinIO
+  and committed. A slow client therefore costs no token. A 50 MB upload
+  holds one for its MinIO write, about 1 to 2 s on this host with ten at
+  once.
+- **Uploads already blocked on main,** less than generates: 10
+  concurrent 49 MB uploads held `/health` for up to 2.35 s. The branch:
+  0.06 s.
+- **Not a factor:** each generate returned 500 after its model call. It
+  is after the wait, so it does not bear on the timing. The cause was
+  the stand-in, which had no `identity` attribute for the route to
+  record. This line first said "the stand-in's minimal reply"; the
+  second change's bench read the traceback (below).
+
+**For the Q.0 investigation** ("The backend collapses between 50 and
+100 concurrent requests"): since 2026-11-19, thirteen routes hold a
+token while they work, and the routes that call the model hold one for
+the length of the call. They held a connection too, until the second
+change below. Whoever picks it up is measuring a threadpool in which a
+few generates can hold tokens for minutes.
+
+**The connection, freed 2026-11-19 (branch `generate-txn`).** A
+route that read and then waited held its connection through the wait.
+The read opens a transaction, and a session keeps its connection until
+the transaction ends. Four routes waited on something outside the
+database:
+- the three that call the model: `import_from_documents`,
+  `import_from_documents_with_research` and `suggest_research_urls`;
+- `fetch_research_urls`, on up to ten outbound page fetches.
+
+Each now calls `db.end_transaction(session)` once its reads are done,
+before the wait. It commits, so the connection goes back to the pool and
+what the route read stays loaded (`expire_on_commit=False`). It refuses
+when the session holds unwritten changes, which it would otherwise write
+early or lose.
+
+`tests/test_slow_calls_hold_no_connection.py` gives each route a session
+made with `SessionLocal`'s settings, on an engine of its own, and a
+stand-in that reads the pool at the moment of the call. The suite's
+usual `admin_client` could not show this: its commit wrapper runs a
+statement straight after every commit, so a route under it always looks
+mid-transaction. Removing each of the four calls in turn failed that
+route's test and no other.
+
+**Measured** (bench `wingrc_verify_1119d` at `35c717c`; the stand-in and
+the polling as above, the stand-in now making the real provider read
+first):
+
+| Load | `/health` worst | Peak tokens | Peak connections, before | Peak connections, after |
+|---|---|---|---|---|
+| 1 generate | 0.05 s | 2/40 | 1/40 | 0/40 |
+| 5 generates | 0.01 s | 5/40 | 5/40 | 0/40 |
+| 20 generates | 0.05 s | 21/40 | 21/40 | 1/40 |
+| 39 generates | 0.03 s | 39/40 | 40/40 | 0/40 |
+| **40 generates** | **20.1 s** | 40/40 | 40/40 | 15/40 |
+
+"Before" is the first change's bench (`_1119b`/`_1119c`).
+- **Connections no longer follow generates.** At 39 generates none of the
+  40 was out, where the first change's bench had all 40. A generate now
+  holds a connection only for its reads before and after the call. The 15
+  at 40 generates is a peak sample taken while forty started together;
+  this run recorded peaks, not a timeline.
+- **The route finishes on the session the commit ended.** On `_1119d`
+  all 105 generates returned 500 after the call. All 105 tracebacks were
+  the stand-in's missing `identity`, so the reads after the call never
+  ran. With `identity` added (`wingrc_verify_1119e`, 1 and then 5
+  generates, call held 5 s), all six returned 200, with 0 connections
+  out.
+- **It does not move the 40 cliff.** The cliff is threadpool tokens, and
+  a generate still holds one for the whole call: 39 of 40 at 39
+  generates, and at 40 `/health` waited 20.1 s, as before. Freeing the
+  connection frees the second resource, not the first. Someone reading
+  "fixed the connection hold" would expect the cliff to move, and it did
+  not.
+
+**On live, a real generate (2026-11-19, #125 and #126 deployed).** Jarrod
+ran a CRM generation from a vendor document through
+`/admin/products/import/from-documents`, and opened an assessment's board
+while it ran. Read from nginx's and the backend's logs with completion
+timestamps, a 1-second `/health` poll through nginx, and a 5-second
+`pg_stat_activity` sample:
+
+| | Bench stand-in (`_1119d`/`_1119e`) | Live, real model call |
+|---|---|---|
+| Generate's length | 20 s, a fixed sleep | **154 s** (18:06:38 to 18:09:12), 200 |
+| `/health` during it | worst 0.05 s | 154 polls, all 200; mean 0.010 s, worst 0.185 s |
+| Other requests during it | not run | 34 board requests, all 200 |
+| Connection idle in a transaction | 0 | 0 in 34 samples |
+
+- **154 s is what the deployment would have been frozen for before
+  #125:** every request, `/health` included, held until 18:09:12. It is
+  half of the route's 300 s `proxy_read_timeout`, on one document.
+- **The board was served during it.** Between 18:08:51 and 18:08:57 the
+  dashboard, `control-states` and one control's objectives (statements,
+  RACI, contacts, evidence, archived evidence, lists, documents) completed,
+  all 200, while the generate had 15 s left to run. That they were served
+  is read from their completion times. How long each took is not
+  recorded: nginx's log format has no `$request_time`.
+- **The worst `/health`, 0.185 s, was at 18:06:39,** the second the upload
+  arrived and the document was parsed (the parser's warnings are stamped
+  18:06:38). The other 153 were at or under 0.03 s. One sample, not
+  investigated further.
+- **The connection result holds on live.** None of the 34 samples in the
+  window had a connection idle in a transaction. Three single samples
+  earlier in the day did (16:15, 16:53, 18:03), outside any generate; what
+  held them was not identified.
+
+**Where this is going: a model call holds no request-handling resource
+at all** (the brief, 2026-11-19). The two changes above are steps toward it.
+The first took the wait off the event loop, and the second freed the
+connection. A generate still holds a threadpool token for minutes. The
+shape that ends that:
+- the generate route enqueues a job and returns at once with its id;
+- the worker makes the model call;
+- the UI polls for the result, or is notified.
+
+Then a generate holds no token and no connection, and the 40-token cliff
+stops being about generates at all. **Built 2026-12-02** ("The baseline
+generate runs in the worker"). What follows is how it read before.
+**That is a slice of its own, not started.** The worker service exists (`wingrc worker`), but today it
+runs only scheduled jobs (`scheduler.run_due_jobs`). Nothing lets a
+request hand it a job, so the queue, the job's record and delivering the
+result are the new work.
+
+**Found on the way, not changed here,** in the order to take them:
+- **On live, an evidence file over 1 MB is refused by nginx** (found
+  2026-11-19, during the generate above). **Fixed the same day, by
+  `upload-body-limit`; not yet deployed when written.** nginx now sets
+  `client_max_body_size 101m` once, for the server, and each route's limit
+  is the backend's (`app/upload_limits.py`), refused before the body is
+  read:
+  - **The twelve routes that take a file**, each at its handler's cap plus
+    a megabyte for the multipart envelope: evidence, task collect and a
+    product's documents 51 MB; the logo and both diagrams 11 MB; the SSP
+    import 21 MB; the scope workbook 21 MB and the baseline YAML dry run
+    and apply 6 MB (their first caps: they had none but nginx's 1 MB);
+    `from-documents` and `from-documents-with-research` 101 MB (two
+    50 MB files).
+  - **Every other route stays at 1 MB**, as live's nginx held it. FastAPI
+    reads and parses a body before any dependency runs, auth included, so
+    one 101 MB bound for the whole API would let an anonymous client make
+    the process hold that much JSON.
+  - **Not per route in nginx**, because that needs regex locations, and
+    the nginx Dockerfile accepts the base image's pcre2 HIGHs on the
+    ground that the config has none.
+  - **A body over its limit is refused by its Content-Length**, or by a
+    running count when no length is sent, so no handler holds more than
+    its route's limit. `tests/test_upload_limits.py` fails on a route that
+    takes a file and has no limit, and on nginx's bound not equal to the
+    largest.
+  - **Bench, through a real nginx at `9d25756`** (a container on the bench
+    network with a throwaway certificate). A 4,222,224-byte evidence PDF:
+    201, stored at that size; the same file through `main`'s nginx.conf:
+    nginx's 413, live's failure reproduced. 50 MiB exactly: 201. 50 MiB
+    and a byte: the handler's "File exceeds 50 MB limit". 52 MiB: the
+    route's 413, with a sentence. 102 MiB: nginx's 413. 2 MiB of JSON, with
+    a session and without: the 1 MB refusal, before auth. 60 MiB to
+    `from-documents`: past both bounds, to the handler.
+
+  What follows is the finding as written that morning. Jarrod's evidence upload of
+  4,222,224 bytes got a bare 413 three times (18:09:07, :21, :42), from
+  nginx, never reaching the backend.
+  - `client_max_body_size 105m` is set on one location only,
+    `= /api/admin/products/import/from-documents`
+    (`deploy/nginx/nginx.conf`, 2fbdde3, 2026-09-15). Every other route
+    goes through `location /api/`, which sets none, so nginx's default of
+    1 MB applies.
+  - That reaches every upload route but that one: evidence, task collect,
+    the org logo, the network and data-flow diagrams, the scope workbook,
+    the SSP import, the baseline YAML import, a product's vendor
+    documents, and `from-documents-with-research`. The app's 50 MB cap
+    (`_MAX_FILE_BYTES`) never runs above 1 MB on a deployment behind this
+    nginx. The comment beside the setting names that exact outcome, "a
+    confusing bare 413", as the reason for it; it was fixed on the one
+    route that prompted it.
+  - `from-documents-with-research` and the two research routes also keep
+    `/api/`'s 60 s `proxy_read_timeout`, against 154 s for the generate
+    above. By the config they would get a 504 while the backend carries
+    on. Not measured. **Measured 2026-12-01, and fixed:** "The
+    with-research generate timed out at 60 s on live", above.
+  - **It is a broken feature on live, not a capacity risk,** which is why
+    it is first. It is tied to the next finding: raising the limit for
+    every route before uploads stream turns that one on for every route.
+- **Every upload handler reads the whole file into memory. That is how a
+  deployment falls over on a busy day, with no attacker needed** (the
+  brief, 2026-11-19; the ceiling corrected the same day).
+  - **The app's 50 MB cap does not protect memory at all.** It is checked
+    after the read (`data = file.file.read()`, then `len(data)`), so the
+    handler already holds whatever arrived before it refuses.
+  - **The ceiling is nginx's limit times concurrency.** nginx's
+    `client_max_body_size` is the only thing that bounds one request.
+    Forty concurrent uploads at 105 MB hold 4.2 GB, against about
+    2 GB free on wl-util-1 (3 GB total). An earlier wording here, at
+    50 MB, put it at 2 GB.
+  - **Since `upload-body-limit` the bound is each route's own** (the entry
+    above). Forty concurrent evidence uploads can hold about 2 GB, against
+    about 2 GB free: the ceiling this item exists for is now reachable on
+    live by evidence uploads alone, which is why streaming is next.
+    `from-documents`' 101 MB is msp_admin and consultant_admin only.
+  - **The guard until streaming: the backend has a memory limit**
+    (`backend-memory-limit`, 2026-11-19, Jarrod's request). What happens
+    at the ceiling mattered more than the number:
+    - **Before:** no container on live had a limit, so the host's OOM
+      killer would choose. Postgres's main process scored 669 against the
+      backend's 694, close enough to be chosen. Measured on live: 3.5 GB
+      total, 2.3 GB available, a 2 GB swap file, the backend at 212 MiB.
+    - **Now:** `mem_limit` 1g with `memswap_limit` equal, so the OOM is
+      the backend's own cgroup's. It kills the backend, which restarts,
+      and never reaches Postgres. Equal swap means no swap for the
+      container, so it is killed rather than thrashing the host's swap
+      under the database. `WINGRC_BACKEND_MEMORY` raises it on a larger
+      host. `tests/test_compose_memory.py` holds both settings.
+    - **Bench `wingrc_verify_mem` at `01d148a`, straight to the backend.**
+      One 50 MiB evidence upload: 201. Then thirty concurrent 50 MiB
+      uploads: 12 returned 201 and 18 lost their connection. Docker logged
+      `oom`, `die`, `start` for the backend: one restart, healthy after.
+      Postgres kept the same start time and 0 restarts, and answered
+      (13 evidence rows).
+    - **What it costs:** every request in flight on the backend fails
+      when it is killed, other people's included. That is a backend
+      restart instead of a database failure, not no failure. Streaming
+      remains the fix.
+    - **Raised to 1.5 GiB the same evening, sized by the heaviest real
+      request** (Jarrod: 1 GiB was sized against idle and an upload storm,
+      neither of which is the heaviest thing the backend does). Bench
+      `wingrc_verify_gen` at `b7b6894`: the production app in its own
+      process with a stand-in provider returning a maximum-size reply
+      (66 KB). The request was a generate with research: two 48 MB PDFs
+      (393k characters extracted, under the 600k cap so the model call is
+      reached) and four research pages.
+
+      | Run | Status | Process peak | Resident after |
+      |---|---|---|---|
+      | idle | | | 144 MiB |
+      | with research | 200, 18.0 s | 418 MiB | 373 MiB |
+      | the same again | 200, 17.8 s | 581 MiB | 398 MiB |
+      | documents only | 200, 9.6 s | 536 MiB | 490 MiB |
+
+      - About 440 MiB above idle per worst-case generate. Resident memory
+        ratchets: what `pypdf` parsing takes is not handed back.
+      - The model payloads are small by construction (a 600k-character
+        prompt, a 16,384-token reply), so the stand-in leaves out little.
+        Live's own high-water since 16:12 that day, through Jarrod's real
+        generate on an ordinary CRM, was 234 MiB.
+      - On live (idle about 210 MiB) one worst case peaks near 650 to
+        800 MiB, under 1 GiB but not far from it. A second at once, a
+        dozen evidence uploads beside it, or the ratchet would cross it.
+        1.5 GiB holds those. With the rest of the host's containers
+        (about 0.3 GB) and the OS, it stays inside 3.5 GB.
+      - The container's cgroup peak (1.27 GB) was not used: it counts page
+        cache, and the bench's PDF generation ran in the same container.
+      - **Deployed at `21632a6` (#135).**
+    - **Retention, settled: a plateau, not a leak** (Jarrod: three runs
+      cannot tell allocator arenas from a leak). Ten identical worst-case
+      generates back to back, bench `wingrc_verify_gen10` at `21632a6`:
+
+      | Run | RSS after | Peak during | Python objects |
+      |---|---|---|---|
+      | idle | 130 MiB | | 250,141 |
+      | 1 | 366 | 412 | 365,877 |
+      | 2 | 383 | 565 | 343,673 |
+      | 3 | 569 | 615 | 388,417 |
+      | 4 | 498 | 662 | 365,994 |
+      | 5 | 448 | 635 | 343,700 |
+      | 6 | 542 | 587 | 388,384 |
+      | 7 | 496 | 633 | 366,026 |
+      | 8 | 420 | 633 | 343,700 |
+      | 9 | 514 | 560 | 388,289 |
+      | 10 | 468 | 560 | 366,090 |
+      | then `malloc_trim(0)` | 468 → 370 | | 365,895 |
+
+      - RSS moves between 366 and 569 with no trend, and the peak stays
+        bounded (662 at most, 560 at runs 9 and 10).
+      - Python's object count repeats a three-run cycle instead of
+        growing.
+      - `malloc_trim` returned 98 MiB, which glibc's arenas had kept.
+        What stays above idle (about 116k objects) is fixed: the PDF and
+        document libraries imported on first use, and caches.
+      - So 1.5 GiB is ample, and "the ratchet" above was the allocator,
+        not a leak. On live, idling about 80 MiB higher, the worst peak
+        would be about 740 MiB.
+    - **The worker has a limit too: 1 GiB** (`WINGRC_WORKER_MEMORY`,
+      2026-11-19, Jarrod's decision). It runs the same image. Its
+      high-water on live was 138 MiB (scheduled jobs: the Liongard sync,
+      review cycles, digests).
+      - **Why now, not with the generate slice.** The first reason given
+        for waiting, the Liongard sync on a large client being
+        unmeasured, was the reason to set one (Jarrod). The guard exists
+        so an unmeasured path cannot take Postgres with it. With a limit,
+        it shows up as a worker restart, the failure he chose; without
+        one, as the database dying. A sync that needs more than 1 GiB is a
+        measurement he wants, not a surprise.
+      - **When generate becomes a background job** (the "Where this is
+        going" item above), that slice sets the number: the worker's idle
+        plus about 450 MiB per job it runs at once. One job at a time
+        fits 1 GiB; two need 1.5 GiB. **Set 2026-12-02:** the worker runs
+        one generate at a time, so 1 GiB stays. Not yet measured with a
+        real generate in the worker.
+  - **Corrected the same evening: 105 MB is one route's limit, not every
+    route's.** The wording above, written for #128, read
+    `client_max_body_size 105m` as the bound on every upload. It is set
+    only on `from-documents`, an msp_admin and consultant_admin route.
+    Every other route is held to nginx's 1 MB default (the finding
+    above), so on today's nginx the 4.2 GB needs forty concurrent
+    generates from that route, and forty evidence uploads hold about
+    40 MB. The bench reached its 49 MB uploads straight at the backend,
+    not through nginx, so it could not show this. The 4.2 GB is the
+    ceiling once the 1 MB limit is lifted, which is why the two are
+    taken together.
+  - The bench stopped at ten concurrent 49 MB uploads for this reason.
+  - On a host with less free memory than its busiest moment needs, memory
+    runs out. WinGRC does not choose what the kernel kills then, and the
+    backend is one process holding every request in flight.
+  - A busy day is enough: a customer's evidence-collection session,
+    several people uploading at once.
+  - The fix is to stream the upload to storage from Starlette's spooled
+    file, and to count bytes as they go so the cap refuses before the
+    whole file is read.
+  - `await file.read()` did the same before the first change, so this is
+    not new.
+- **Two first uploads into a fresh bucket race.** ✅ Closed 2026-11-23
+  by "The app reaches MinIO as root": the app no longer creates its
+  bucket, so no request can race to. Below the memory read:
+  it reaches only a fresh install's first concurrent uploads, and a
+  retry recovers it. `MinIOClient` runs `_ensure_bucket()` on every
+  request, as a head then a create. Two
+  requests that both find the bucket missing both create it, and the
+  loser raises `BucketAlreadyOwnedByYou`: one 500 in five, on the first
+  upload case of both branch runs (traceback kept from `_1119c`). It
+  predates this change, because `get_storage_client` was always a sync
+  dependency run in the threadpool. Live cannot reach it, because its
+  bucket exists. A fresh install's first concurrent uploads can. It also
+  costs a `head_bucket` round trip on every request that takes the
+  client.
+
+### The CI wait read the working tree -- found and fixed 2026-11-19
+
+Waiting on CI for #129, the command set `sha=a34a7b4ebe2` and then never
+used it. Its URL asked for `head_sha=$(git rev-parse HEAD)`, re-read on
+every poll, so when the branch changed mid-wait it watched whatever was
+checked out. a34a7b4 was re-checked by its fixed ID. Jarrod's reading:
+the same shape as the deploy gate matching a nested `"status":"ok"` and
+as `is_populated`, a signal that reports without checking the thing it
+claims to check.
+
+**`scripts/ci_wait.py <commit>`** replaces the one-liner:
+- it resolves the commit once, at start, to a full SHA, and never reads
+  the working tree again;
+- a run counts only when its `head_sha` equals that SHA;
+- it passes only when `backend`, `integration` and `image` each ran and
+  concluded `success`. A skipped job is a failure, and the run's own
+  conclusion is not read in place of its jobs'.
+
+`tests/test_ci_wait.py` feeds it a run for another commit and the
+skipped-image case. Its first use was `upload-body-limit`'s `9d25756`.
+
+### Activating a tool overwrites a status a person set -- fixed 2026-11-03: activation asks
+
+**Found 2026-11-02, settling the Tool Import wizard's gate. Fixed
+2026-11-03; the fix is the last part of this entry.**
+Of the four records filed that day (this one, the met-without-evidence
+rule, `assists`, and `candidate_state`), Jarrod's reviewer would look at
+this one first.
+
+**What happens.** A person sets an objective to `met` or
+`not_applicable` by hand, through the status menu on the assessment
+board. No tool covers it yet. Later a tool is activated whose baseline
+covers it. That tool is the objective's first contributor, and
+`assessment.py:contributor_added_status` sets the status to
+`pending_evidence` from whatever it was. The SPRS score is recomputed
+and falls by the control's weight. The same happens to `inherited`,
+`partial` and `needs_review`, and on a baseline version move that brings
+in a control the tenant had no contributor for (`engine.py`,
+`move_org_product_version`).
+
+**What it leaves on record:**
+
+- `control_state_history` gets a row reading "Magic loop: X activated",
+  from the person's status to `pending_evidence`;
+- the audit log gets one `org_product.activate` row, which names neither
+  the statuses it changed nor the score;
+- the person's earlier choice is still in its own `control_state.update`
+  audit row, but the objective no longer says it.
+
+**Two things this is.**
+
+- **Today's state rewriting yesterday's record,** which the product
+  names as an invariant (CLAUDE.md, "Product invariants"). A tool's
+  arrival is today's state. A person's `met` or `not_applicable` was a
+  judgement recorded yesterday. Activation replaces the judgement rather
+  than asking about it.
+- **"Adding a security tool lowered my score."** That is the kind of
+  behaviour that makes people stop believing the number. Nobody expects
+  coverage arriving to cost points. If the score moves for a reason
+  nobody can see on screen, the next move is distrusted too, including
+  the right ones.
+
+**Is it deliberate? The evidence says inherited, not chosen.**
+
+- **The stated design is narrower than the code.** CLAUDE.md's magic loop
+  section says activation flips objectives `not_met → pending_evidence`.
+  The code does it from any status.
+- **The guard was scoped to what was observed.** Before 2026-09-16
+  `_run_loop` overwrote status unconditionally. The multi-tool slice found
+  a second product's activation regressing a `met` objective, and fixed
+  it by checking for a prior contributor, because that was how the
+  observed case had become `met`. A `met` set by a person, with no
+  contributor, was not the observed case, and the entry does not mention
+  it.
+- **The docstring says the first-contributor branch preserves the old
+  behaviour.** `contributor_added_status` says a first contributor's
+  result is "identical to today's single-product magic-loop behavior".
+  That is the same blind overwrite the docstring, further on, calls a
+  defect.
+- **Only one case is tested.** `test_first_contributor_sets_pending_evidence`
+  covers `not_met`. Nothing tests `met`, `not_applicable` or `inherited`
+  meeting a first contributor, in either direction.
+- **The codebase's own answer elsewhere is `needs_review`.** When a
+  prior judgement may be stale, deactivation and reactivation use
+  `needs_review`, not `pending_evidence`: "MSP must re-confirm".
+
+**Is there a defensible reason?** Weighed, not dismissed:
+
+- **For a hand-set `met`:** there is a case that a tool's arrival is new
+  information. The evidence behind the old `met` may describe a different
+  implementation, and the tool brings evidence tasks of its own. That
+  argues for asking the person, which is `needs_review`, and for showing
+  the tool's tasks. It does not argue for dropping the judgement to
+  `pending_evidence` and taking the points.
+- **For `not_applicable`:** a tool covering a control does not make it
+  applicable. No reason found.
+
+**Jarrod's decision (2026-11-03): ask at activation.** When activating
+a tool would change an objective a person judged, the person is shown
+what is about to change and decides. Until that day this paragraph said
+nothing was proposed; it is kept below as written.
+
+> Nothing proposed yet. The design question is what activation does
+> with an objective that has a human judgement and no contributor.
+> Leaving it alone, `needs_review`, or asking at activation are all
+> possible, and the choice is Jarrod's. Whatever it is, the score and
+> the screen should say why they moved.
+
+#### What was built (2026-11-03)
+
+**Judged** means a first contributor meeting `met`, `partial`,
+`not_applicable` or `inherited` (`assessment.JUDGED_STATUSES`).
+`needs_review` is not asked about, because every answer leaves it
+`needs_review`. `not_met` and `pending_evidence` are the designed flow.
+
+**Every path that reaches `contributor_added_status`, and what each does:**
+
+| Path | Triggered by | A person present? | A judged objective |
+|---|---|---|---|
+| Activation, from the Tools panel | a person, `ProductCard`'s Activate | yes | asked: keep, or needs review |
+| Activation, by API with no `decisions` | an API token or a script | no | `needs_review` |
+| Reactivation after deactivation | the same two, through `activate_org_product` | as above | as above |
+| Baseline version move, a newly covered control | a person, "Move to vN" | yes, but not asked | `needs_review` |
+| `start_assessment`, for tools already active | a new assessment | n/a | none can exist: every state is seeded `not_met` first |
+
+No CLI command, scheduled job, sync or import reaches it (`git grep`,
+2026-11-03): `_run_loop` has three callers, and the version move is the
+only other caller of the status rule.
+
+**Where nobody is asked: `needs_review`.** It defers the question rather
+than answering it. It neither destroys the judgement nor silently keeps
+one that may be stale, and it is what deactivation and reactivation
+already do with a prior judgement. The version move is triggered by a
+person, so it could ask; it does not yet, and sets `needs_review`, as
+it already does for every claim a move changes. Since 2026-11-05 it
+says so afterwards (below).
+
+**The defaults on the screen, and why:**
+
+| Status | Default | Why |
+|---|---|---|
+| `met` | needs review | the tool is new information and brings evidence tasks of its own |
+| `partial` | needs review | the tool may complete it; a person should say so. It deducts either way |
+| `not_applicable` | keep | no reason was found that a tool covering a control makes it applicable |
+| `inherited` | keep | who satisfies the control does not change because a tool now runs |
+
+**One screen** (`ActivationAsk.tsx`) lists only the judged objectives,
+each with its status now and what it becomes, and the score. The score
+is the server's: the preview (`POST .../activation-preview`) runs the
+activation in a savepoint and rolls it back, once to find the judged
+objectives and once with the choices, and the request is rolled back as
+well. Each change of choice asks again, and Activate waits until the
+score shown is the one for the choices shown.
+
+**Cancel: activation does not happen.** Only the activate POST writes.
+A cancel, Escape, a click outside, a closed tab and a dropped connection
+all leave the product inactive and every status as it was. Answers
+that no longer match what is judged at confirm (a status changed, a
+judged objective added or gone) are refused with a 409 before anything
+commits, and the screen asks again.
+
+**The record names who decided.** A judged objective writes a
+`control_state.update` audit row: `decided_by: person`, the choice, and
+the person as actor when they answered; `decided_by: default` and the
+path when nobody was asked. Its history line says "Asked at X's
+activation: kept met, chosen by a person", or "...the default when
+nobody is asked", never "Magic loop" for a judgement.
+`org_product.activate` now carries the score before and after, whether
+anyone was asked, and every judged objective's from, to and decider.
+
+**The score, asserted** (`tests/test_activation_judgement.py`, a
+three-control fixture at 110 - 9 = 101): with AC.L2-3.1.2 (weight 3) met
+by hand, 104. The old code took it to `pending_evidence`, 101. Asked
+and kept, 104; asked and sent to review, or nobody asked, 101. The
+preview's stated score equals the score after confirming.
+
+**Bench (2026-11-03, `wingrc_verify_aa`, a restored copy of live).**
+Winsorlabs' assessment, with seven objectives set by hand, at -201:
+- RocketCyber: five asked (two met and one partial default to review,
+  inherited and not applicable to keep), AU.L2-3.3.8[a]'s needs_review
+  not asked. "SPRS stays at -201": each control has other objectives
+  still not met.
+- Datto RMM: its one objective, MA.L2-3.7.1[a] met. "SPRS goes from -201
+  to -204 (down 3)" by default; kept, it stayed -201.
+- Cancel and Escape: no `org_product`, no contributor, no audit row, every
+  status and the score as they were, read from the database.
+- Confirming: the statuses chosen, an audit row per judged objective
+  with the bench user as actor, and the activation row's score.
+- Mutation: with `inherited` dropped from the judged set, 4 database
+  tests and 4 pure ones went red. It also showed that the asked-path
+  test drew its cases from the set under test, so they shrank with it
+  and could not fail; they are now named literally.
+- Full suite 2022 passed; vitest 493; `tsc -b` and the build clean.
+- The bench screenshots were pointed to in a local temp directory,
+  which had been cleared by 2026-11-05. The bench host's copies
+  survived, and they are now in the version move's screenshot artifact
+  (the flake entry below). Bench screenshots now go in an artifact.
+
+#### The version move tells afterwards (2026-11-05)
+
+**Jarrod's decision: no dialog in this slice, and not silent either.**
+A person triggers a move, so `needs_review` appearing with no
+explanation is still a surprise. It is smaller than activation's
+`pending_evidence` was, but it is the same kind.
+
+**What it does.** The move's response lists every objective it left at
+`needs_review` (`set_to_needs_review`), each with its status before and
+why (`engine.MOVE_REVIEW_REASONS`):
+
+| Why | Means |
+|---|---|
+| `no_longer_covered` | the new version drops it; `still_covered` says whether another tool covers it |
+| `mapping_changed` | the new version classifies the control differently |
+| `judged_newly_covered` | the new version newly covers it, a person had judged it, and nobody was asked |
+
+The Tools panel shows that once, above the cards, until it is dismissed
+or the panel closes (`VersionMoveSummary.tsx`). The server gives the
+reasons as fields, and the client writes the sentences. A newly covered
+objective that went to `pending_evidence` is not listed: that is the
+designed flow. The list is held to the history the move writes:
+`test_version_move_tells_what_it_set_to_needs_review_and_why` requires
+every `needs_review` history row and nothing else.
+
+#### The score says why (2026-11-05)
+
+**Jarrod, on the two screenshots side by side:** one Met to Needs Review
+cost 3 points, and three downgrades (two Met, one Partial) cost nothing.
+Both were right, but the screen gave no way to know it, and read
+together they looked arbitrary. The entry exists because the score moved
+for reasons nobody could see; a number without its reason fixed half
+of that.
+
+**The cause, checked before it was written.** SPRS deducts per practice:
+a practice loses its whole weight when any objective is not `met` or
+`inherited` (`assessment.deducting_controls`, which `compute_sprs` now
+calls). On that bench, AU.L2-3.3.1 has objectives [a] to [f], and only
+[a] and [b] were set to Met, so it already lost its 5. AU.L2-3.3.2[a]
+was Partial, which deducts by itself. MA.L2-3.7.1's one objective was
+Met, so its practice scored, and the downgrade cost its 3.
+
+**What it says now.** The preview reads which practices deduct before,
+and again inside the savepoint after the choices
+(`engine.activation_preview`): each objective carries
+`practice_deducts_now`, and `practices_starting` names the practices
+that lose their points only after these choices. The client writes:
+- "SPRS stays at -201: AU.L2-3.3.1 and AU.L2-3.3.2 already score as not
+  met."
+- "SPRS goes from -201 to -204 (down 3): MA.L2-3.7.1 would score as not
+  met." with "AU.L2-3.3.1 already does." when both happen.
+
+A kept objective is not named; nothing about it changed.
+`test_preview_says_which_practices_already_deduct` holds both fields to
+the run that computes the score.
+
+### Responsibility had no human write path -- fixed 2026-11-18 (Jarrod's live walk)
+
+**What Jarrod found:** responsibility could not be set. It is
+`control_state.responsibility`, printed in the bundle's customer
+responsibility matrix and the SSP for every control, whatever its status:
+an assessor-facing compliance claim.
+
+**What the code showed** (checked, not taken from the brief):
+- **Seeded:** `customer_owns` (`_seed_control_states`, and
+  `backfill_missing_control_states`).
+- **Recomputed from the tools covering it,** on every contributor added
+  (`_run_loop`, not only the first), on deactivation when other tools
+  remain (`deactivate_org_product`), and three ways in a version move.
+  The brief listed activation and version move. Deactivation was a
+  fourth writer, and it is covered here too.
+- **No request body set it.** The `responsibility` field in
+  `routers/assessments.py` is on an output model.
+
+So it defaulted to Customer and moved only when a tool did.
+
+**The fix: a person sets it, and that is the source of truth.**
+- **`PUT …/control-states/{id}/responsibility`** (`engine.set_responsibility`):
+  - writes the value and marks it a person's
+    (`responsibility_set_by`/`_at`, migration 0075);
+  - writes a history row in the shape the engine already uses
+    (`previous_responsibility`/`new_responsibility`, with who and how);
+  - writes an audit row, `control_state.responsibility_set`, whose
+    `via` says whether it was typed or came from the RACI suggestion.
+- **Status and score do not move.** Responsibility is not scored.
+- **Gate: the MSP's side only.** `msp_admin`, `consultant_admin` and
+  `msp_engineer` (`RESPONSIBILITY_ROLES`), narrowed by the brief on
+  2026-11-18 from the first version's status-edit gate. The asymmetry
+  decides it:
+  - A customer setting "we own this" is a statement about themselves.
+  - A customer setting `provider_satisfies` would assert the MSP's
+    obligations, printed in the customer responsibility matrix an
+    assessor reads, made by the party it benefits, in a document the MSP
+    signs off.
+  - A status is a statement about the customer's own system, so status
+    editing stays open to `customer_poc`.
+
+  Responsibility crosses the boundary between two organisations, so it
+  is set on the MSP's side. `test_a_customer_may_set_a_status_but_not_responsibility`
+  holds the asymmetry. In the drawer, `customer_poc` sees the value
+  read-only, with no suggestion.
+- **Recorded, not built: a customer's say.** If customers should take
+  part, the honest shape is a suggestion they raise and the MSP accepts,
+  the same pattern as the RACI prompt, not a direct write.
+
+**Observation, recorded 2026-11-18 after the deploy (the brief's): the
+matrix reads as decided and was not.** On live, none of the 960 control
+states has a hand-set responsibility. Every value in the customer
+responsibility matrix is the seed default (`customer_owns`) or a tool's
+resolution.
+- **What an assessor reads:** "the customer owns this" on several hundred
+  objectives, because nobody chose, not because anybody decided.
+- **The same family as:**
+  - the readiness bars' RACI finding, where live's usage "shows the
+    default, not a decision" (2026-11-17);
+  - "The rule that nothing is met without evidence has no code behind
+    it": Met with nothing behind it.
+
+  In each, a value reads as a judgement and is a default.
+- **What `responsibility_set_by` does and does not do:** it tells a
+  chosen value from an unset one from 2026-11-18 forward. The column
+  says nothing about the 960 that predate it. History does: there was no
+  path to set responsibility before migration 0075, so each of the 960
+  is unchosen by construction, whatever anyone intended outside the
+  product. A null `set_by` on live today is therefore an accurate
+  "nobody chose" for every row. The screen does not yet say so anywhere
+  an assessor or reviewer would look; the drawer's "Not set by a
+  person" line is per objective.
+- **Not a defect and not a slice.** Before the first bundle goes to a
+  real assessor, those values should be deliberate. Whether that needs
+  more than a review pass before an assessment is Jarrod's call.
+- **The drawer** shows the value, who set it (or that nobody has: "the
+  default, or the tools covering this objective"), and a select to change
+  it.
+
+**Not derived from RACI; suggested from it.** Jarrod proposed deriving
+it: an MSP contact Responsible makes it Provider, both makes it Shared.
+The brief, and this slice, kept the instinct and declined the automation,
+for two reasons:
+- **It is the activation defect again.** A tool's arrival used to
+  overwrite a status a person set, and the fix was to ask. A RACI
+  assignment silently rewriting an assessor-facing claim is the same
+  shape, and would be the second instance.
+- **It would make a loop.** The drawer already suggests RACI contacts
+  from responsibility (`lib/raci.ts`'s `suggestedAffiliation`). If RACI
+  then set responsibility, each would derive from the other, and neither
+  would be the source of truth.
+
+So suggestions point both ways and only a person writes. **The
+suggestion's content is Jarrod's mapping** (`lib/raci.ts`'s
+`suggestedResponsibility`):
+- MSP contact(s) Responsible only → `provider_satisfies` (Provider);
+- MSP and customer contacts both Responsible → `shared`;
+- customer contact(s) Responsible only → `customer_owns`.
+
+Only R counts, and only the `msp` and `customer` affiliations. An mssp,
+government or other contact Responsible suggests nothing, because the
+mapping does not say what it means. **`external_system`** is an external
+authorized system that is responsible, such as a FedRAMP cloud provider
+(`assessment.py`). It has no RACI shape and is set by hand only. The
+suggestion is shown beside the control, as "You've made an MSP contact
+Responsible here. Set responsibility to Provider?", with Set and
+Dismiss. It writes only on Set. A RACI change through the API writes no
+responsibility (`test_a_raci_change_alone_never_writes_responsibility`).
+
+**The consequence most likely to be missed: tools must now ask.** Once a
+person can set it, a tool recomputing it would overwrite a human
+judgement, exactly what the activation slice fixed for status. Every
+recompute now goes through `engine._tool_responsibility`, with
+`assessment.tool_changed_responsibility` holding the rule:
+- **Nobody set it:** the tool's value, as before.
+- **A person set it and the tool agrees:** nothing to ask.
+- **A person set it and the tool differs, at activation:** asked. The
+  preview lists it beside the judged statuses (`responsibility`), on the
+  same screen, defaulting to **keep**. The confirm sends what was shown.
+  A value changed since, or one not answered, refuses as a status does
+  ("Nothing was activated"). The machinery is reused, not duplicated.
+- **A path nobody is asked in** (an API call that sends no answers, or a
+  new assessment's activations): **keeps the person's value** and records
+  the tool's in the history line. This is the status rule with the
+  opposite default. There an unasked path defers to `needs_review`;
+  there is no "needs review" responsibility, so the person's value
+  stands.
+- **Deactivation** with other tools remaining: keeps it.
+- **A version move does not ask** (its 2026-11-05 design is to tell
+  afterwards), so it keeps the person's value and lists it in
+  `responsibility_kept`. The summary says "kept at External system (set
+  by …); v2 says Provider". So the version-move path needed the same
+  rule, and it now tells rather than asks, as it does for status.
+
+**Verified:**
+- **Tests** (`tests/test_responsibility.py`):
+  - the rule, each case written out;
+  - the endpoint's write, history, audit row and unmoved score;
+  - the role gate for all five roles;
+  - the suggestion recorded as one;
+  - RACI never writes it;
+  - activation: nobody asked keeps; asked keep and take; the preview
+    asks and writes nothing; stale and unanswered answers refuse;
+  - a value nobody set still moves with the tool;
+  - deactivation and a version move keep it, and the move lists it.
+- **Frontend:** the suggestion rule, each case; the control shows the
+  suggestion and writes only on a click, as `raci_suggestion`; Dismiss
+  writes nothing; the activation dialog asks, defaults to keep, and sends
+  what was shown.
+- **Mutations, each seen red on the bench:**
+  - a tool ignoring who set it (8 red);
+  - "take the tool's" ignored (2);
+  - a stale answer accepted (1);
+  - a hand-set value not marked as a person's (13).
+- **Bench** (`wingrc_verify_1118r`, `e5776c7`, catalog and RocketCyber
+  seeded):
+  - step 4: 2189 passed;
+  - ruff clean;
+  - `tsc -b` clean, vitest 560, build clean;
+  - torn down; host lists unchanged.
+- **Walk at 1366×768,** on AU.L2-3.3.1[a] with the MSP contact
+  Responsible:
+  - the drawer read "Not set by a person: the default, or the tools
+    covering this objective" and offered "Set responsibility to
+    Provider?", having written nothing;
+  - External system was saved by hand ("Set by Bench Admin on …");
+  - activating RocketCyber, which would set Provider, asked first,
+    defaulting to keep, and wrote nothing while asking;
+  - activating with the default kept External system.
+- **The dialog's heading names what the person did** (fixed 2026-11-18,
+  the brief's note). It had said "would change an objective you judged"
+  even when only a responsibility was asked, which reads as wrong to
+  someone who set responsibility and nothing else. `askHeading` now says
+  "a responsibility you set", "an objective you judged", or both,
+  each case written out in `ActivationAsk.test.ts`.
+
+### Evidence lost before anyone read it: three times, one shape -- recorded 2026-11-05
+
+**One unexplained frontend failure, kept as a data point.** On
+2026-11-03 at 15:20:54 UTC, on the bench (`~/bench/20261103-aa`,
+`node:24-alpine`), the first `vitest run` of the activation slice
+reported `Test Files 2 failed | 42 passed (44)` and `Tests 2 failed |
+491 passed (493)`.
+- **Identified:** one, `ProductCard.test.tsx`'s "asks the server for the
+  score of a new choice". The test file carried a mojibake ellipsis and
+  the component a real one.
+- **Unexplained:** the other. **Its file and test were never named.**
+  The run was piped through `| tail -8`, which kept the summary and cut
+  every `FAIL` line. A second run, filtered with `grep FAIL`, showed only
+  the ProductCard failure, so the other file passed on the second try.
+- After the mojibake fix, three later runs passed in full (493). That
+  makes it a flake with one data point, not a retired failure. The
+  precedent is the bundle-export nondeterminism, which passed per-file
+  verification and turned `main` red ("CI was red on `main` for six consecutive runs", Failure 2).
+- **If it happens again:** keep the whole output (`… > vitest.log
+  2>&1`, then read the log), and add that run here as the second data
+  point. Compare the file, the test and whether it was the first run
+  after `npm install`.
+
+**The second data point, 2026-11-23, and its output was cut the same
+way.** At 22:13 UTC, on the bench (`~/bench/s3a`, a fresh clone of
+`storage-scoped-account`, `node:24-alpine`), the first `npm test` after
+`npm install` reported `Test Files 1 failed | 57 passed (58)` and
+`Tests 1 failed | 616 passed (617)`. The slice changed no frontend file.
+- **Not named:** the file and the test. The command was the bench
+  guide's step 5 piped through `grep -E "Test Files|Tests "`, which kept
+  the two summary lines and cut every `FAIL` line. The instruction above
+  ("keep the whole output") was in this file and was not followed.
+- **What is known:** three runs after it, in the same tree without a
+  reinstall, each passed 617 of 617.
+- **What the two have in common:** each was the first run after a fresh
+  `npm install` in a new clone, on `node:24-alpine`, on wl-util-1. That
+  is two points, and both are the first run, which is also the only run
+  that pays the install's cold caches. It is a lead, not a cause.
+- **So the bench guide's step 5 now writes the run to a file before
+  anything reads it** (`vitest.log`), and the summary is read from the
+  file. A third data point will carry its name.
+
+**The hypothesis to test next time (Jarrod, 2026-11-24): the first
+vitest run after a fresh `npm install` in a new clone can fail one test,
+and the runs after it pass.** Two points are not a cause, but they are
+enough to state one that the next occurrence can confirm or rule out,
+rather than adding a third unexplained line:
+- **Every bench records which run it was.** Step 5's `vitest.log` is
+  the first run after the install by construction. If it fails, run
+  `npm test` once more in the same tree, to `vitest-2.log`, before
+  anything else.
+- **It is confirmed** by a failure in the first run that the second run
+  passes. Then read the `FAIL` lines for the mechanism, starting with a
+  timeout (`Test timed out in 5000ms`): the first run is the one that
+  transforms every file with cold caches, so a test near its time limit
+  is the likeliest shape.
+- **It is ruled out** by a failure in any run that is not the first
+  after an install, or by one that fails again on the second run. Then
+  the "first run" link was a coincidence, and the entry says so.
+- **A failure that is a timeout is fixed by the test, not by retrying
+  it:** raise that test's limit or remove what makes it slow. A retry
+  would hide the next one.
+
+**The runs since, each the first after a fresh install:**
+
+| Date | Bench | First run | Second run |
+|---|---|---|---|
+| 2026-11-26 | `health-storage-probe`, `0eb7429` | 59 files, 624 tests passed | not run (nothing failed) |
+
+A first run that passes neither confirms nor rules out the hypothesis.
+The hypothesis says a first run *can* fail, not that it always does.
+Each such run is a row, so the rate shows over time.
+
+**The output was not kept, and that has happened before.**
+- **2026-10-27, Q.0's load bench.** A run produced an HTTP 500. By the
+  time the backend log was read, the container had been recreated twice
+  (the swap to `main` and back), so the log was gone. The cause
+  (`QueuePool limit ... reached`) was recovered only by reproducing the
+  run and reading the log at once. That was lucky: the failure
+  reproduced.
+- **2026-11-03, the vitest run above.** The evidence was cut by a pipe at
+  the moment it was produced. It did not reproduce, so nothing recovers
+  it.
+- **2026-11-05: the scratch output from 2026-11-03.** The PR body
+  pointed to screenshots in a local temp directory, which had been
+  cleared two days later, along with the scripts and notes beside them.
+  The screenshots survived only because the bench host still had its
+  own copies. That was luck, not design, and nobody reviewing the PR
+  could have opened the path it gave.
+
+**The shape:** evidence that lives only where it was produced, a
+container's log, a terminal's tail or a temp directory, is gone by the
+time someone needs it. For the three cases:
+- **A failure's output** is written to a file in the bench directory
+  before it is filtered.
+- **A log** is read before anything recreates its container.
+- **Screenshots** go in an artifact, which can be reviewed from
+  anywhere.
+
+### Mojibake from a shell heredoc: where the check stops -- recorded 2026-11-05
+
+**The cause, each time:** UTF-8 text passed through a Windows code page
+on wl-dt26 and was written back, so each non-ASCII character became two
+or three (an em dash as `U+00E2 U+20AC U+201D`). The instances:
+- **2026-10-31:** 611628a's roadmap entry and the memory index. These
+  led to CI's `No mojibake` step (c28c563).
+- **2026-11-03:** `ProductCard.test.tsx`'s ellipsis, found by a failing
+  test on the bench before it was pushed (the flake entry above).
+- **2026-11-05:** the screenshot artifact's captions ("1366" and "768"
+  around a broken times sign, and a broken minus before 201), and again
+  in two memory files, one of them a line written that day. Jarrod
+  found the artifact's; the memory files were found looking for more.
+
+**Where the check stops.** It is worth knowing, not worth another check:
+- **Tracked files only.** An artifact, a memory file, a PR body or a
+  scratch script is none, and the artifact's came from a scratch script.
+- **Two signatures only:** the en or em dash and the arrow, the two seen
+  when it was written. The artifact's times sign (`U+00C3 U+2014`) and
+  minus (`U+00E2 U+02C6 U+2019`) are neither, so a tracked file carrying
+  them would also pass.
+
+**What did not catch it: reading it.** The Git Bash terminal decodes the
+damaged text back, so a damaged file printed with `grep` or Python can
+look right. The scratch script's captions printed as a correct times
+sign and minus, and the code points showed the damage. Check code points
+(`ord`), not what the terminal shows. The page now also declares its
+charset and carries character references, so it reads the same however
+it is decoded.
+
+**Later the same day, the ODP slice found more, in tracked files.**
+- **Three files, all from Claude's own slices.** `styles.css` line 2527
+  (a04bea1, the activation slice) and `test_scheduled_jobs_router.py`
+  line 201 (the snapshot slice) carried box-drawing rules damaged the
+  same way. Both had been merged to `main` and passed CI. The ODP
+  branch's own panel test carried four middle dots, appended through a
+  bash heredoc that day.
+- **Why CI passed them:** the box-drawing damage is `U+00E2 U+201D
+  U+20AC`, and the check's first signature needs `U+00E2` directly
+  before `U+20AC`. The check now also carries the four signatures seen
+  since it was written: box-drawing, middle dot, times and minus. It was
+  shown failing on the three files as they were, and passing once they
+  were repaired. A broader byte pattern was not used, because a real
+  "â" in prose would match it.
+- **A check run inline lied too.** The code-point check passed to
+  `py -3 -c` through Git Bash reported the damaged panel test clean. The
+  same check run from a file found it. A check of text encoding is run
+  from a file, never passed through the shell
+  (`.scratch/check_mojibake.py` was the one used, untracked). Heredocs
+  through `py -3 -` failed outright twice on JSX template strings, so
+  edits carrying non-ASCII text go through the Write and Edit tools.
+
+### The score treats not applicable as not met, and CLAUDE.md said it did not -- recorded 2026-11-05
+
+**Found while checking the activation dialog's score reason.**
+`compute_sprs` satisfies a practice only when every objective is `met`
+or `inherited`, so `not_applicable` deducts. That is deliberate and
+tested since the first engine commit (4f87cfd,
+`test_sprs_not_applicable_counts_as_unmet`: "the assessor must justify
+scoping out"). CLAUDE.md said since 2026-07-11 that `not_applicable`
+does not deduct. CLAUDE.md now states what the code does.
+
+**The open question is which is correct, and it is not settled here.**
+My understanding is that the CMMC scoring rule (32 CFR 170.24) scores a
+not-applicable objective as met. If so, every tenant with an N/A
+objective is scored low by that practice's weight. By the hard rule,
+that is checked against the authoritative text before any code moves,
+and a change would move live scores, so it would be its own slice with
+a dry run per assessment. Nothing changed.
+
+**Settled 2026-11-10: the regulation scores N/A as met, and the code now
+does.** See "N/A objectives stop deducting" below.
+
+### N/A objectives stop deducting -- fixed 2026-11-10
+
+**What was wrong.** `assessment.deducting_controls` satisfied a practice
+only when every objective was `met` or `inherited`. So a `not_applicable`
+objective cost its practice the whole weight. It had done so since the
+first engine commit (4f87cfd, 2026-06-30), and a test asserted it.
+
+**Worse than the wrong score: the bundle's scoring page disagreed with
+itself.** For any practice of `[N/A, met]`, `summary/scoring.html` said
+"Total deduction: 5" above "No deductions". That is not a wrong number.
+It is an assessor-facing page contradicting itself, and a page that does
+that loses the reader's confidence in every other number on it. Two
+things about it matter more than the scoring fix:
+- **Nobody had checked the scoring page against its own figures.** The
+  deduction table and the total came from two copies of the rule (the
+  table from `bundle_service._NON_PASSING`, the total from
+  `compute_sprs`), and no test compared them.
+- **It took an unrelated correction to find it.** It surfaced only
+  because the N/A fix moved one copy and not the other. Before that it
+  could have shipped in any bundle with an N/A objective.
+
+`test_bundle_scores_a_not_applicable_objective_as_met_on_every_page` now
+reads both off one rendered page. The two copies are still separate;
+see "The copies" below.
+
+**The authority, quoted.** eCFR text current as of 2026-10-22, re-read
+2026-11-10:
+- **32 CFR 170.24(b)(3):** "During an assessment, an assessment
+  objective assessed as N/A is equivalent to the same assessment
+  objective being assessed as MET."
+- **32 CFR 170.24(c)(2):** "For each requirement NOT MET, the associated
+  value of the security requirement is subtracted from the maximum
+  score". Deduction attaches only to NOT MET. And "The maximum score
+  achievable … is equal to the total number of CMMC Level 2 security
+  requirements", so an N/A practice stays in the maximum; it is not
+  removed from it.
+- **CMMC Assessment Guide, Level 2, Version 2.13, September 2024, p. 10:**
+  "Each assessment objective in NIST SP 800-171A must yield a finding of
+  MET or NOT APPLICABLE in order for the overall security requirement to
+  be scored as MET."
+- **Same guide, p. 11:** "A security requirement can be applicable even
+  when assessment objectives included in the security requirement are
+  scored as N/A. The security requirement is NOT MET when one or more
+  applicable assessment objectives is NOT MET."
+
+**Checking the guide's version.**
+- **The source:** dodcio.defense.gov refuses requests from wl-dt26
+  (403). The Wayback Machine's latest capture of
+  `dodcio.defense.gov/Portals/0/Documents/CMMC/AssessmentGuideL2.pdf`
+  is 2025-06-27, with the same content digest as its 2024-11 capture.
+- **What it says:** the cover reads "Version 2.13 | September 2024". The
+  two quotations are on printed pages 10 and 11 (PDF pages 18 and 19).
+- **What that leaves open:** no newer version turned up in a search. The
+  live page itself could not be read, so a version published after
+  2025-06 cannot be ruled out from here.
+- **So, for the next reader:** verified are the quoted text, its page
+  numbers, and that v2.13 was the published guide on 2025-06-27. Not
+  verifiable from this machine is whether it is still current. That is
+  as settled as it can be from here; a reader who can open dodcio's page
+  should check the cover.
+
+**An inference, not a quotation.** A practice whose objectives are *all*
+N/A is satisfied, by the same set membership, with no special case.
+Neither source says this outright. It is read from p. 10's "MET or NOT
+APPLICABLE" for each objective. Everything else in this entry is quoted.
+
+**The fix.** `assessment.SATISFYING_STATUSES` holds `met`, `inherited` and
+`not_applicable`, with the citations beside it. `deducting_controls` reads
+it. An objective with no status still counts as not met
+(`test_sprs_unknown_objective_defaults_to_not_met`; changing the default
+to met turns it red).
+
+**What the one line reached, and the copies found on the way:**
+- **The score** (`compute_sprs`, every `recompute_sprs`).
+- **The activation screen.** `deducting_controls` decides which practices
+  "already score as not met" (see below).
+- **The dashboard heatmap** kept its own `{"met", "inherited"}`, and its
+  docstring said it was the same rule `compute_sprs` uses. After the fix
+  it would have been false. It now reads `SATISFYING_STATUSES`. The radar
+  chart draws the heatmap's counts, so it follows.
+- **The assessment board's live score and weight tiers** were a third
+  copy, in `AssessmentBoard.tsx`. They moved to `frontend/src/lib/sprs.ts`,
+  whose test names the statuses.
+- **The bundle's scoring page** (above). `scoring.html` lists
+  deductions by each practice's rolled-up status. A practice of `[N/A,
+  met]` rolls up to `not_applicable`, which was never in `_NON_PASSING`,
+  so the table left it out. The score on the same page, from
+  `recompute_sprs`, deducted it. The table was right and the number
+  wrong. #94 moved the number, not the table: `_NON_PASSING` and
+  `_rollup_status` are still the bundle's own copy, which agrees with
+  `SATISFYING_STATUSES` today (its complement, under a worst-wins rank
+  that puts all three satisfying statuses on top). One test ties them,
+  for the N/A case only. Putting the bundle on the shared set is open,
+  not scoped here.
+
+**The copies, and why the brief named only one site.** The brief came
+from a grep for `deducting_controls` and its callers. Callers are
+findable by name; copies are not, because a copy calls nothing. All
+three copies above were found by reading. CLAUDE.md now says to search
+for a rule's content (the set, the constant, the values, and their
+complement), and the heatmap's docstring is in its list of universal
+claims that asserted the opposite of the code.
+
+**The activation screen's sentence.** Take a practice with one objective
+N/A and the others met:
+- **Before:** it deducted. Sending the N/A objective to review left the
+  score where it was, and the dialog said the practice "already scores as
+  not met".
+- **After:** the practice scores. The same choice costs its weight, and
+  the dialog says "SPRS goes from 106 to 101 (down 5): AC.L2-3.1.1 would
+  score as not met."
+
+Both halves come from the server's two runs, so the sentence stays true
+rather than merely compiling. That is held by
+`test_preview_a_not_applicable_objective_on_a_scoring_practice`, and its
+rendering by `ProductCard.test.tsx`.
+
+**The stored scores, corrected once, deliberately.** Otherwise a score
+changes only when something next recomputes it. The deployment would
+then hold corrected and uncorrected scores side by side, with nothing
+saying which is which.
+- **The command:** `wingrc sprs-rescore --reason …`, dry-run by default,
+  `--apply` to write.
+- **What it prints:** every assessment, with before, after and the
+  practices that stopped deducting.
+- **What it writes,** only where a score moves: the score, a new
+  `sprs_snapshot`, and an audit row `assessment.sprs_rescore`.
+- **The check:** a move is explained when the stored score plus the
+  weights of those practices equals the new score. Anything else prints
+  `UNEXPLAINED`, a finding rather than a rounding difference.
+
+**Before and after, on a bench copy of live.** Live's snapshot
+`20261110T031704Z`, restored into a throwaway stack built from the branch:
+
+| | assessments | not-applicable objectives | moved | unexplained |
+|---|---|---|---|---|
+| live copy | 2 | 0 | 0 | 0 |
+
+**Live has no not-applicable objective,** so nothing on live moves. Its
+640 objective rows are 605 not met, 28 pending evidence, 6 met and 1
+needs review. The correction matters for the next one, and for every
+other deployment.
+
+**To see a move,** the copy (never live) was given what a pre-fix
+deployment would hold: one single-objective practice, CA.L2-3.12.3
+(weight 5), set to N/A, with its stored score left where the old rule
+put it.
+- **The dry run:** -204 → -199 (+5), stopped deducting CA.L2-3.12.3,
+  explained.
+- **`--apply`:** wrote that, one audit row and one snapshot.
+- **A stored score set 3 points stale by hand** on the other assessment
+  printed `UNEXPLAINED`.
+
+**The command had a bug, found on that copy.** Its first version counted
+a practice as "stopped deducting" whenever it was N/A and did not deduct,
+even when the score had not moved. So the run after `--apply` flagged
+the corrected assessment `UNEXPLAINED`. It would have done the same for
+any assessment given an N/A objective after the fix. A score that does
+not move now names no practices
+(`test_a_second_run_finds_nothing_to_explain`). Live's own copy could not
+show this, having no N/A objective. The planted case did.
+
+**Real data proved nothing here.** A deployment with no N/A objective
+cannot exercise this fix at all: "0 moved, 0 unexplained" is what the
+old code would also have printed. Everything the bench showed about the
+command, the move, the explanation and the bug, came from a case
+planted in the copy.
+
+**What the correction must not rewrite, and how that was checked on the
+copy:**
+- **`sprs_submission`:** 1 row, a prior score recorded at onboarding,
+  with no assessment. The command never touches the table; `score` is
+  stored as a value (`models.SprsSubmission`). The row hashed the same
+  before and after `--apply`.
+- **Exported bundles:** the server stores none. A bundle is rendered per
+  request and returned (`routers/bundle.py`). What was exported is
+  recorded in its `bundle.export` audit row, which carries the score.
+  The copy's 9 such rows hashed the same before and after. A downloaded
+  bundle keeps the score it was exported with because it is bytes on
+  someone's disk. "Today's state never rewrites yesterday's record"
+  holds by construction here, and the hashes are the check that the
+  command did not reach either table.
+- **Earlier `sprs_snapshot` rows** hashed the same. The apply only adds.
+
+**The test that guarded the wrong behaviour.**
+`test_sprs_not_applicable_counts_as_unmet` ("the assessor must justify
+scoping out") is now `test_sprs_not_applicable_counts_as_met`, with a
+note saying what changed and citing 170.24(b)(3). It was not wrong to
+exist: it encoded an understanding nobody had checked against the
+regulation.
+
+New cases, with the statuses written out:
+- the mixed practice: N/A, met, and one not met, deducting in full;
+- the all-N/A practice;
+- the set itself, against every status;
+- a not-applicable objective through `PATCH`.
+
+**Mutation checks, each seen red:**
+- Removing `not_applicable` from the backend set turned four engine tests
+  red, at practice level (`deducting_controls`) and on the total
+  (`compute_sprs`).
+- Removing it from `lib/sprs.ts` turned all four of its tests red.
+
+**Also found by the bench, and fixed in the same PR.** The two tests in
+`test_health_gate.py` that read `deploy/deploy.sh` (#89, #90) failed in
+the backend image, which has no `deploy/`. They passed in CI, which runs
+from a checkout. `_gate()` already skipped there, and they now do too.
+Nothing had run the full suite in the image since #89. The gap is its
+own item: "CI tests a checkout, and nothing tests the image it ships".
+
+**The deploy step for the rescore was wrong as written.** Run as #94's
+PR body gave it, on live it connected as `wingrc_app`, and RLS hid every
+assessment: "0 assessment(s)". The step was stopped, re-run with the
+owner override, and read 2 assessments, 0 moved, 0 unexplained. See "A
+zero nobody checked" and "The bench runs as the owner" below.
+
+**Live walk: done (Jarrod, 2026-11-10).** On live, marking an objective
+Not Applicable improved the assessment's score. The walk stayed on the
+carried list in PR bodies until 2026-11-12, after it was done, and was
+closed then.
+
+**The first defect in this product found by checking an external
+authority, not by reading the code.** The code was self-consistent,
+tested since the first engine commit, and documented. The documentation
+was the truth. CLAUDE.md said from 2026-07-11 that `met`, `inherited` and
+`not_applicable` do not deduct, while the code deducted for N/A. That is
+the reverse of every drift found so far, where the prose went stale and
+the code was right.
+
+**On 2026-11-05 the only correct record was overwritten to match the
+defect.** The activation slice (036e442) found the disagreement and
+rewrote CLAUDE.md to match the code. It left the question open in the
+roadmap, but the one place in the repository that held the rule
+correctly was corrected toward the error. This was not drift. Drift is
+prose going stale on its own; this was a deliberate edit that removed
+the truth. From then until 2026-11-10, nothing in the repository stated
+the rule; the roadmap held it only as an open question. "The code is the truth, so make the prose match"
+is usually right in this repo, and here it was the mistake. A rule
+taken from an external authority is settled by that authority, not by
+whichever of code and prose looks more recent.
+
+### The bench's teardown check verified less than it reported -- recorded 2026-11-19
+
+**What happened.** Since item S (2026-11-02), compose binds
+`${WINGRC_SNAPSHOT_DIR:-/var/lib/wingrc-snapshots/${COMPOSE_PROJECT_NAME}}`
+into the backend, and docker creates a missing bind source as root. So
+every bench `up` made a directory in `/var/lib`. On 2026-11-19 seven
+were there, all empty: `wingrc_verify_1118e`, `_1118f`, and `_1119a` to
+`_1119e`. They came from every bench of the event-loop measurement and
+the connection fix. Each of those runs ended with "host lists
+unchanged". The comparison covered containers, volumes and networks.
+The directories were outside what it compared, and its sentence said
+"host".
+
+**The confident-signal family, in our own verification discipline**
+(the brief, 2026-11-19). It is the family of "A zero nobody checked"
+below: an output that reads as an answer and verified less than it
+implies. The others were in the product or in deploy tooling. This one
+is in the check that stands behind "bench-verified", built to prove
+slices safe. "The bench runs as the owner" (2026-11-10) is a bench
+blind spot too. There the bench could not exercise RLS, and said so
+once found. Here the report claimed more than it compared.
+
+**Fixed, both halves (`docs/bench-stack-verification.md`):**
+- **Prevention:** step 2 makes `.bench/snapshots` in the clone and
+  points `WINGRC_SNAPSHOT_DIR` at it before the first `up`. A bench writes
+  nothing to `/var/lib`, which removes the cause rather than cleaning up
+  after it. Checked on a clone, without an `up`: compose's only host bind
+  source was `/var/lib/wingrc-snapshots/wingrc_verify_1119f` by default,
+  and the clone's `.bench/snapshots` with the line.
+- **Detection:** step 7 lists every host path compose binds, read from
+  `docker compose config` rather than from a list kept by hand. It
+  records each as present or absent before the first `up` and after
+  `down -v`, and diffs the two. Prevention stops this cause; detection
+  catches the next one. It has not yet run beside a bench `up`; the next
+  bench is its first run.
+
+**The doc told the next person to go around a file permission.** Step 7
+said to remove the directory through a container (`docker run --rm -v
+/var/lib/wingrc-snapshots:/s postgres:18 rm -rf …`). That works because
+the `docker` group is root-equivalent. On 2026-11-19 `claude` declined
+it ("What `claude` can do on wl-util-1", at the top of this file). The
+doc now says to ask Jarrod, and why: the capability exists and the
+permission does not, and the difference is the whole point.
+
+**The seven directories are Jarrod's to remove,** as `wladmin` with
+`sudo rmdir`, naming each. `rmdir` refuses a directory that is not
+empty, so it cannot take a snapshot by mistake. Live's directory is
+`wingrc`, which is not one of them.
+
+### A zero nobody checked: `sprs-rescore` on live -- fixed 2026-11-10
+
+**What happened.** #94's deploy step was
+`docker compose exec -T backend wingrc sprs-rescore …`. On live that
+connects as `wingrc_app` with no org set, so RLS hid every assessment,
+and the dry run printed "0 assessment(s), 0 moved, 0 unexplained". Live
+has 2. The step was stopped there, not applied. Re-run with the owner
+override, it printed 2 assessments, 0 moved, 0 unexplained, matching the
+bench, and `--apply` wrote nothing because nothing moved.
+
+**Why the deploy step was written wrong.** `docs/deployment.md` said the
+CLI connects as the owner through `WINGRC_DATABASE_URL`, with "(today)"
+in the table. That was written before the cutover and never revised.
+Since the cutover, that URL is `wingrc_app`. Now corrected there.
+
+**The rule: a command that counts tells "zero rows" from "zero visible
+rows".** Before a zero is trusted, it is checked against something
+known to be present that the same filter could not hide. A zero that
+was never checked against a known count is not an answer.
+
+**The fix.** `engine.every_tenant_assessments` is how
+`sprs-rescore` and `backfill-missing-control-states` now enumerate:
+- **The known count:** it counts assessments with `row_security = off`.
+  Under that setting Postgres raises for a role RLS would filter, rather
+  than filtering it, so the count is unfiltered or there is no count.
+  `snapshots.py` already dumps this way.
+- **The check:** the list must then match that count.
+- **On failure:** either failure raises `TenantRowsHidden`, and the CLI
+  refuses, printing the owner override.
+
+**The obvious check would not have worked.** "Count the orgs and refuse
+on zero" was the first suggestion. `organization` has no RLS policy, so
+the app role sees every org while every assessment is hidden. That check
+passes in exactly the case it exists for: it cannot fail.
+
+**Tests:**
+- **`test_rescore_as_the_app_role_refuses`** runs under
+  `SET ROLE wingrc_app`. Its precondition asserts the role sees zero
+  assessments, so the fixture reproduces live's zero.
+- **`…_with_one_org_set_refuses`** covers the quieter failure: one
+  tenant's assessments, a plausible list that is short.
+- **The count comparison** has its own test.
+- **The backfill** has the app-role test too.
+- **Mutation, on the bench:** making `every_tenant_assessments` return
+  whatever the role sees turns all four refusal tests red (three
+  rescore, one backfill), and restoring it turns them green. Full suite
+  in the image: 2064 passed, 19 skipped; ruff clean.
+
+**The family, and that it was built by us, knowing it.** This is a
+confident signal: an output that reads as an answer and verified less
+than it implies. The family has been named in this file since
+2026-10-26 (`/health`'s "confident-signal family"). Its last instance,
+the deploy gate, was fixed four days earlier (2026-11-06), and CLAUDE.md
+states it as a product invariant: a check must actually check. This one
+was written on 2026-11-10 by the same author as those entries (Claude),
+in a command built to make a correction *visible*. Knowing the
+pattern did not prevent producing it. Writing it down plainly is the
+point: naming a failure mode does not stop the next instance. A check
+that can fail, run on the configuration that ships, does.
+
+**Every CLI command, read for the same exposure.** "As the app role"
+means live's default: `wingrc_app`, no org set. The verdicts are read
+from the code, and only `sprs-rescore` was run on live.
+
+| Command | What it reads | As the app role | Verdict |
+|---|---|---|---|
+| `sprs-rescore` | every assessment | "0 assessment(s)" (seen on live) | **refuses now** |
+| `backfill-missing-control-states` | every assessment | "No assessments need backfilling" | **refuses now** |
+| `render --org` | one org's `scope_entity`; never sets the org | writes an **empty list workbook** and says "Wrote …" | **exposed, not fixed** |
+| `scope --org` | the same | prints nothing | **exposed, not fixed** |
+| `seed --org` | the same, then writes | the dry run lists every workbook row as new; `--apply` fails on RLS's check (loud) | **read half exposed** |
+| `reset-dev` | every tenant | previews zero rows, deletes none of the RLS tables | refuses outside `development`; exposed only on a dev box that cut over |
+| `wingrc-admin bootstrap-admin` | `user`, before it sets the org | its "already exists" check can never find a user | blind check; the unique constraint fails loudly instead |
+| `rotate-credential-keys` | `integration_connection` (no RLS) | correct; `--apply`'s pre-flight `pg_dump` fails loudly | no silent zero |
+| `seed-catalog`, `seed-baselines` | reference tables (no RLS) | correct | not exposed |
+| `lists-import`, `lists-seed-odp`, `review-cycles-detach-unattested` | one org, `--org-id`, set through `set_current_org` | correct | not exposed, by design |
+| `ssp-import-preview` (added by #97, after this table was written) | one org and assessment, `--org-id`, set through `set_current_org` | correct; a hidden assessment is refused, never read as one with no statements | not exposed, by design |
+| `snapshot-create`, `-restore`, `-verify` | every table | owner URL, `row_security = off` | not exposed, by construction (the pattern) |
+| `jobs-run-due`, `worker` | definer functions list orgs; `set_current_org` per org | correct | not exposed, by design |
+| `views` | no database | | |
+
+**Two more found on the way, also not fixed:**
+- **`--db-url` does nothing.** `seed-catalog`, `seed-baselines`,
+  `backfill-missing-control-states` and `rotate-credential-keys` set
+  `DATABASE_URL`, which `Settings` never reads (its prefix is `WINGRC_`).
+  Even the right name would be too late, since `db.py` builds its engine
+  when `cli.py` imports it. It is the override a reader would reach for
+  after this refusal, so the refusal names the working one instead.
+- **`scheduler.py`'s module docstring** says the worker and the CLI
+  connect "via the same `db.py:SessionLocal`, the owner role". Since
+  the cutover, that is `wingrc_app` on live.
+
+`render` matters most of the open ones. It is a list an assessor or
+customer is handed, and as the app role it is an empty one, with
+nothing saying why.
+
+### A person's paragraphs ran together in the SSP -- fixed 2026-11-12
+
+**The defect.** An implementation statement is plain text, typed into a
+textarea. The bundle escaped it into one `<p>`, and HTML collapses every
+newline inside an element, so a statement typed in three paragraphs read
+as one run-on paragraph in `ssp/02_implementation.html` and in
+`system_security_plan.pdf`, which shares that body and its CSS. That is
+every hand-typed multi-paragraph statement in the document the product
+exists to produce, not only an imported one.
+
+**Why it was fixed as its own slice rather than filed.** #99 built
+paragraph fidelity into the SSP import, and the renderer then threw it
+away. A pipeline that keeps structure on the way in and drops it on the
+way out is worse than one that never kept it: the care is invisible and
+the loss looks intended (Jarrod).
+
+**The fix: `bundle_service._text_html`.**
+- A blank line starts a new `<p class="txt">`. Several blank lines, or a
+  blank line holding spaces or tabs, are one break.
+- A single newline is a `<br>`. Windows and old-Mac line endings are read
+  as newlines.
+- `.txt` sets `white-space: pre-wrap`, so spaces are kept. That is what
+  shows a nested item's indent: the import writes two spaces per level.
+- Nothing is interpreted. `- ` is text, not a list, and `**` is two
+  asterisks. A statement is plain text; a document body is Markdown
+  (`markdown_doc.py`), and the two are not merged here.
+- A statement's status tag goes inside its last paragraph, where it sat
+  before.
+
+**Which fields, and how they were found.** Every `_esc(` in
+`bundle_service.py` was read, and each field checked against how it is
+entered. The fix covers each multi-line field the bundle prints:
+- the implementation statement (`ControlDrawer.tsx`'s textarea);
+- the system description's three narratives: 1.2 System Description,
+  1.5 Authorization Boundary and 1.7 CUI Flow (`SystemDescriptionForm.tsx`'s
+  three textareas), on the same page shape;
+- a SPRS filing's note (`SprsSubmissionsPanel.tsx`'s textarea), in
+  `summary/scoring.html`'s table;
+- a finding's description, a `Text` column, in `summary/outstanding.html`'s
+  table. No screen was found that writes it with a textarea, but nothing
+  stops an API caller from sending newlines.
+
+Left as they were, each a single line where it is entered: the
+requirement and objective text (the catalog), an evidence reference's
+location, and an external connection's description (an input, not a
+textarea).
+
+**The app has the same defect in one place, recorded, not fixed.**
+The statement and the three narratives appear in the app only in their
+textareas, which keep newlines. But `SprsSubmissionsPanel.tsx` shows a
+filing's note in a plain `<div>` (the current filing) and `<td>` (the
+history), so a note's line breaks collapse on that screen too. It is
+outside this slice, which is the bundle.
+
+**No existing artifact changes, checked rather than assumed.** "Today's
+state never rewrites yesterday's record" is the rule this would brush
+against if the server kept bundles. It does not:
+- `routers/bundle.py` returns the ZIP in the response body. Nothing in
+  the export path calls `upload_file` or `put_object`.
+- The export's record is its `bundle.export` audit row, holding the
+  artifact log's file name and hash. Nothing reads either back to
+  re-render or compare.
+- Snapshots (item S) hold the database and the object store, and
+  neither holds a bundle.
+
+So a bundle exported before this keeps its bytes wherever its recipient
+keeps it, and its audit row's hash still matches them. Only a bundle
+generated after this ships looks different. A re-export of the same
+assessment is a new record of today, with its own row and hash.
+
+**Tests** (`tests/test_bundle_text.py`, 12, no database). Each asserts
+the exact HTML: two paragraphs with the tag in the last; a line break; the
+import's bulleted body; a nested item's indent and the `pre-wrap` rule
+that shows it; line-ending and blank-line variants; escaping; a body of
+only newlines; each of the three narratives and their "Not provided.";
+a finding's description; a filing's note; and that no raw newline is
+left inside a rendered paragraph.
+
+**Mutations, each seen red:**
+- the statement back to one escaped `<p>`: 7 red;
+- the CUI flow narrative back to one escaped `<p>`: 2 red;
+- `pre-wrap` removed: 1 red;
+- paragraphs joined with `<br><br>` inside one `<p>`: 5 red;
+- a finding's description back to plain escaping: 1 red.
+
+**Bench (wl-util-1, 27dd57d).** The backend image rendered one
+hand-built snapshot twice, once with main's `bundle_service.py` mounted
+over the branch's: WeasyPrint keeps the paragraphs, the line breaks and
+the nested indent in the PDF. The before-and-after pages are an artifact
+(https://claude.ai/artifact/9oAKHeHJjwoMwizzwTVsQr). No new color or
+background, so there is no contrast to measure.
+
+### Snapshot retention kept about 7 of 14, while saying it kept 14 -- fixed 2026-11-06
+
+**Found 2026-11-06**, taking the snapshot before the #81–#88 deploy. The
+run printed `rotated out 20261103T025845Z (retention keeps 14)` while only
+7 snapshots existed.
+
+**The cause:** `snapshots.plan_space` kept
+`existing[len(existing) - (keep - 1):]`. Below `keep - 1` snapshots the
+start is negative, Python counts it from the end, and the "kept" list
+came out short. With `keep=14` and *n* already present:
+- **n ≤ 6:** nothing rotated.
+- **n from 7 to 12:** 2n − 13 rotated. At 7, one went; at 8, three.
+- **n ≥ 13:** correct.
+
+So a deployment settles at about 7 surviving snapshots, not 14, from the
+seventh one on. The cap check had the same defect: it counted the bytes
+of the short list, not the snapshots that actually stay.
+
+**What was lost, and what was not:**
+- **Restore points, not data.** A snapshot is a copy. The database and
+  object store it copied were never touched.
+- **Exactly one so far: `20261103T025845Z`**, Jarrod's first, taken by
+  hand. It was deleted at 14:00:57 UTC on 2026-11-06 by the run taken
+  before the deploy. This is reconstructed from the ids and the
+  arithmetic, because no snapshot log was readable. The cron's log path
+  in `docs/deployment.md` does not exist on the host. The runs before it
+  started with 3, 4, 5 and 6 snapshots and rotated none, and the 7 on
+  disk match `/health`'s count of 7 before the run.
+- **Not recoverable.** `rmtree`, same host, no other copy.
+- **Bounded:** under the bug, a deployment keeps about 7. It would have
+  started losing one or more every night from the next run on.
+
+**Correction to the premise as briefed:** the brief said the first
+nightly run after 2026-11-03 was already deleting one a night. It was
+not. Rotation only starts once 7 exist, which on live was the 2026-11-06
+14:00 run. The point it was making stands, though: the run said
+**"retention keeps 14"**. That was true about configuration (`keep` was
+14) and false about behaviour (it kept 7). The log line printed the
+setting, never the outcome, so it could not show the difference.
+
+**Rotation at keep, on live: both halves of the fixed retention have
+run in production (recorded 2026-11-17).** Below keep the fixed code
+takes the clamped path and rotates nothing, as the 2026-11-09 and
+2026-11-10 runs showed: 9 kept, then 10 at the 11-10 nightly run (its log
+line, read 2026-11-19), and 11 after that day's pre-deploy run. At keep
+it rotates exactly one
+per new snapshot. That half had first run on live by 2026-11-14, earlier
+than the brief that asked for this record supposed:
+
+- **Inferred from the ids, three nightly runs (2026-11-14, 11-15, 11-16),
+  confirmed by the log on 2026-11-19 (below):**
+  - 11-09's by-hand run left 9 sets;
+  - the nightly runs and a pre-deploy run on 11-10 through 11-13 brought
+    that to 14;
+  - each of the next three nightly runs added one and rotated one.
+  The three oldest of 11-09's sets, `20261103T030437Z`,
+  `20261103T031703Z` and `20261104T031704Z`, are gone, and `/health`
+  read 14 on 11-16. No line of those runs' output has been read: the cron
+  log path in `docs/deployment.md` does not exist on the host (2026-11-17,
+  checked again).
+- **Observed, 2026-11-17 02:14 UTC:** the snapshot taken before #103's
+  deploy printed `rotated out 20261105T031703Z` and `14 snapshot(s) kept
+  (keep is 14)`, with the output read as it ran
+  (`~claude/snap-pre103.log`). That is the first rotation on live with a
+  readable record. It is also the deletion predicted at the retention
+  check after #102 merged: "11-17 should delete `20261105T031703Z`." It
+  came from the pre-deploy run rather than the nightly one, because the
+  pre-deploy run came first.
+- **Inferred, the 2026-11-17 nightly run (03:17 UTC), confirmed by the
+  log on 2026-11-19:** `20261117T031704Z`
+  was added and `20261105T213011Z` is gone. At 13:38 UTC the directory
+  held 14 sets, `20261106T031704Z` to `20261117T031704Z`, and `/health`
+  read 14.
+
+**So the question raised on 2026-11-17 is closed:** the count reached 14
+and stays there, losing one set, the oldest, per new snapshot.
+
+**The cron log, read 2026-11-19: all four inferences confirmed, none
+contradicted.** The nightly runs were in root's crontab, logging to
+`/root/wingrc-snapshots.log` (#123). Jarrod copied it, readable, to
+`/tmp/wingrc-snapshots.root.log`. In each run the `rotated out` and
+`kept` lines print before that run's `snapshot` line.
+
+| Nightly run | Log: rotated out | Log: kept | The entry inferred |
+|---|---|---|---|
+| 11-13 | nothing | 14 | reached 14 |
+| 11-14 | `20261103T030437Z` | 14 | the same set |
+| 11-15 | `20261103T031703Z` | 14 | the same set |
+| 11-16 | `20261104T031704Z` | 14 | the same set |
+| 11-17 | `20261105T213011Z` | 14 | the same set |
+| 11-18 | `20261106T140057Z` | 14 | (after this entry) |
+| 11-19 | `20261110T172728Z` | 14 | (after this entry) |
+
+- **Before keep:** the 11-10 nightly printed 10 kept, 11-11 printed 12 and
+  11-12 printed 13. These are the counts the entry's "brought that to 14"
+  passes through.
+- **The one count the log sharpened:** this entry said "(9 kept, then
+  11)" for 11-09 and 11-10, without naming which 11-10 run. The nightly
+  printed 10, and the 11 followed that day's pre-deploy run. That run is
+  not in root's log, so its 11 is not read from it.
+- **The by-hand runs are not in this log,** which holds the cron's runs
+  only. 11-17's pre-deploy rotation stays recorded from its own output
+  (above).
+- **Root's line still ran on 2026-11-19 at 03:17.** The move to
+  wladmin's crontab is checked by the first 03:17 run that writes
+  `/home/wladmin/wingrc-snapshots.log` with no new run in root's log.
+  At 15:40 UTC on 11-19, that file did not yet exist.
+
+**The fix:** clamp the start at zero. `test_plan_rotates_only_beyond_keep_at_every_count`
+writes out the counts 0, 1, 7, 8, 12, 13, 14 and 15, with the expected
+rotation for each, rather than deriving them from `keep`.
+`test_plan_counts_every_kept_snapshot_against_the_cap_below_keep` holds
+the cap's half. Against the old line, 7, 8, 12 and the cap case fail,
+while 0, 1, 13, 14 and 15 pass on both, as they should. Every other
+computed slice index in `snapshots.py` was grepped. There is one other
+slice, `_first`'s `problems[:n]`, which starts at zero. The same pattern
+elsewhere, `document_diff.py`'s `run[len(run) - trail:]`, is reached only
+when the run is longer than `lead + trail + 1`, so its start cannot go
+negative.
+
+**The log line now says what the run did.** It counts the finished sets
+on disk after rotation, beside the setting:
+`8 snapshot(s) kept (keep is 14)`. The count is read from the directory,
+not from the plan, so it reports the outcome even if the plan is wrong
+again.
+
+**First run of the fixed code: 2026-11-09 20:44 UTC, by hand.** The
+next scheduled run would have been the first, but the host was down
+from 2026-11-07 02:15 (item S). The run was predicted at 9 kept, none
+rotated, and that is what it did.
+
+### The deploy gate passed what it existed to refuse -- fixed 2026-11-06
+
+**What happened.** The 2026-11-06 deploy of `5db1201` printed this body,
+then `deployed 5db1201…`, and recorded it:
+`{"status":"incomplete", … "snapshots":{… "status":"ok" …}, "components":{… "worker":"unknown"}}`.
+The worker had not reported yet. A minute later `/health` was `ok` on all
+three components, so that deploy was fine. The gate was not.
+
+**The mechanism.** `deploy.sh`'s wait loop accepted a body when
+`grep -q '"status":"ok"'` matched it and the backend's commit matched.
+Item S (2026-11-03) added a `snapshots` block to the same `/health` body,
+with its own `"status":"ok"`. From then on, the first condition was true
+of every body on a deployment with a fresh snapshot. A split or
+incomplete deploy would have been reported as deployed, provided the
+backend was on the target commit.
+
+**Why this one is different from the rest of the list.** Per-component
+`/health` (2026-10-26) was built so that a split deploy could not read
+as `ok`, and the wait loop was its enforcement. Nobody edited the loop:
+**the snapshots block disabled it by landing beside it**, in a different
+slice, in a different file. Other failures in the confident-signal list
+were wrong when written (a static dict, a single `build` field), or
+changed by an edit to the check itself. This check was right, and stayed
+textually unchanged, while its meaning changed underneath it. **The guard
+had no test that could fail when its meaning changed.** A test of the
+grep's own text would have passed throughout. Only a test feeding it a
+body shaped like the real one could fail. So this is filed as an
+unguarded guard, not as another grep bug, even though the grep is how it
+happened.
+
+**The fix:**
+- **`deploy/health-gate.sh`** parses the body as JSON. It exits 0 only when
+  the top-level `status` is `ok` and backend, nginx and worker each
+  report the target commit. `deploy.sh`'s loop asks it and nothing else.
+- **`tests/test_health_gate.py`** feeds it the body live returned above,
+  a `split` body and an `incomplete` one. Each carries a nested
+  `"status":"ok"`, which a precondition asserts is there, and each is
+  sent both pretty and compact. The gate must refuse all of them. It also
+  refuses an empty body, an HTML 502, a body whose only `status` is
+  nested, and a JSON array. A second test checks that the loop calls the
+  gate and greps no `status` text.
+- **Mutation-checked both ways.** Making the gate grep the body turns 5
+  tests red, including the live body. Reverting the loop to the old grep
+  turns the loop test red.
+
+**Also corrected:** `docs/deployment.md` said "`deploy.sh` waits on
+`status`". That was true of the intent and false of the grep for three
+days. CLAUDE.md's note that the loop's `grep -q` was SIGPIPE-safe is gone
+with the grep.
+
+**Deploying this changes `deploy.sh`.** The running copy has the re-exec
+check (since 660e113), so the target's copy, with the gate, runs that
+same deploy.
+
+**The wait is logged, one line per try, with the gate's reason (#90).**
+Its first live run was 2026-11-10's deploy of `0d7cd1d`. The record
+holds `try 1, 0s: refused: status incomplete: … worker unknown`, then
+`try 2, 5s: accepted`. The worker reports its commit about five seconds
+after the other two. That window had always been there and nothing
+showed it. The logging was built to make such a window visible, and the
+first window it showed was this one.
 
 ### WINGRC_PUBLIC_URL wiring, AI-classification disclaim flag, PERSON reconcile vocabulary ✅ DONE (2026-09-16)
 
@@ -11670,180 +17792,6 @@ Item 1's source content is written and validated: `docs/wl-util-1-worked-example
 
 ---
 
-### P. Baseline versioning ✅ DONE (2026-09-17)
-
-Added 2026-09-11, flagged by the G.9 Tools baseline-library screen
-(`docs/PLAN-gui-restructure.md`'s G.9 section) but **predates that
-screen** — it is `seed_baselines`'s own long-standing gap, only made more
-reachable once a runtime admin action could trigger it, not something
-this screen introduced.
-
-**The problem:** `seed_baselines` upserted `Product`/`BaselineControl`/
-`BaselineEvidenceSpec` rows by key. Editing `baselines/rocketcyber.yaml`
-and re-seeding (via the CLI, or via G.9's import screen) retroactively
-changed the compliance claims of every tenant that already activated that
-product — their `control_state` was set under the *old* mapping, and the
-justification for it was silently replaced under them, with no record
-that anything changed. This was the same class of problem this codebase
-already refuses to allow elsewhere: `sprs_snapshot` is never
-retroactively rewritten, the audit log is append-only, bundle exports are
-point-in-time snapshots.
-
-**§0 — observed today-behavior, established on a bench stack before
-designing anything:** activating a product, collecting evidence to
-`met`, then editing that product's baseline and re-applying left the
-tenant's `control_state` completely undisturbed (the write path never
-touched existing rows at all) — the danger wasn't "your `met` status
-flips," it was invisible: the *justification text* behind an unrelated
-already-`met` status could change out from under the assessment with no
-record, and — the worse case, confirmed below — a removed control simply
-kept being honored forever with zero indication anything was wrong.
-
-**§1 bug, confirmed and fixed:** `seed_baselines`/`_seed_product` upserted
-`BaselineControl` by `(product_id, control_id)` and never deleted an
-unmatched row; `baseline_import.py`'s `ControlChange.change_type` had no
-`"removed"` value, so the dry-run preview couldn't even show it. Dropping
-a control from a baseline (vendor CRM corrected, or a reviewer deleting a
-fabricated AI-ingested row) was a **total no-op** — the old row stayed
-live and the magic loop kept honoring it, with the UI reporting a clean
-apply. Fixed by the same versioning change below: a control absent from a
-new import simply has no row in the new version. Regression-tested
-end-to-end in `test_admin_products.py::
-test_dropped_control_is_shown_removed_excluded_from_new_activations_and_orphans_nothing`.
-
-**Option 1 (immutable baseline versions) chosen.** Option 3 (warn-only)
-was rejected for the reason flagged when this item was written: G.9's
-affected-org-count made the risk *visible*, which was correct as a first
-step, but a warning on an action that had become a routine weekly
-workflow (edit-after-import, re-runnable AI ingestion) is a warning
-reviewers learn to click past — it doesn't answer "what did version N
-actually claim," which is the question that matters months later.
-Option 2 (implicit pinning by timestamp/hash) was rejected for the reason
-already written here: it's option 1 with the versioning made implicit
-instead of a first-class, queryable table — harder to answer "which
-tenants are on which version" from, and this project's whole convention
-(`sprs_snapshot`, `audit_log`, `control_state_history`) is durable,
-explicit records, not derived-on-read state.
-
-The footprint matched this entry's own description, not materially
-larger: new `ProductBaselineVersion` table (`product_id`,
-`version_number` — no redundant "what changed" column; that answer lives
-in `audit_log`'s existing `product.import` action, whose `after_value`
-now carries `version_number`/`version_created`/`removed_controls`, per
-this item's own §3 instruction not to invent a parallel record);
-`Product.current_version_id`; `OrgProduct.baseline_version_id` (the pin);
-`BaselineControl.baseline_version_id` (NOT NULL, new unique constraint on
-`(baseline_version_id, control_id)` replacing the old per-product one).
-`seeds/baselines.py`/`baseline_import.py` rewritten so a reimport diffs
-against the *current* version's content and, only if anything actually
-differs, creates an entirely fresh version with new
-`BaselineControl`/`BaselineEvidenceSpec` rows (new UUIDs) — the previous
-version's rows are never mutated or deleted again. A no-op reimport
-(byte-identical content) is now a true no-op, including leaving
-`is_published` untouched — previously every reimport unconditionally
-forced `is_published → False` regardless of whether anything changed.
-`engine.py` gained `move_org_product_version` (below) and had `_run_loop`/
-`activate_org_product` updated to resolve `BaselineControl` by the
-pinned/target version, never by bare `product_id`. Two migrations:
-`0054_baseline_versioning` (schema + backfill) and `0055_footprint_version`
-(extends `auth.product_deployment_footprint()` with per-org
-`version_number`, since "which tenants are on which version" needs an
-answer from the UI).
-
-**A design assumption worth recording:** `bundle_service.py` needed *zero*
-changes. It already resolves baseline data exclusively through
-`ControlStateContributor.baseline_control_id` — never through bare
-`product_id` — so once `BaselineControl` rows stopped being mutated in
-place, point-in-time bundle correctness fell out for free. In practice
-today's bundle only renders `Product.name`/`key` (deliberately
-un-versioned identity, not a claim) through that join, not baseline free
-text (`provider_contribution`/`customer_action`/`note` are Tools-library-
-admin-only today) — so this is currently a correctness property of the
-*mechanism*, verified by reading and by the reimport tests below, rather
-than something with its own bundle-diff test. It matters the moment a
-future slice renders that text into the SSP (a plausible near-term
-addition per this file's own layer-5 description) — the join is already
-safe for that.
-
-**`ControlStateContributor` docstring correction (§0's own requirement):**
-its pre-existing docstring argued `baseline_control_id` should resolve
-*live* text because "if that baseline_control's own text is edited later
-... this row's explanation should reflect the live text, not a stale
-snapshot." That reasoning predates versioning and is now wrong about what
-"edited later" means: `BaselineControl` rows are immutable once created,
-so there is no live-edit case left for that join to resolve against — it
-was always going to show the text as it was at the version the pinning
-`OrgProduct.baseline_version_id` names. Corrected in place in
-`models.py`, not deleted, so the reasoning error is visible rather than
-silently replaced.
-
-**Publishing stays per-product, not per-version** — an explicit decision,
-not left implied per §4's instruction. There is no workflow in this app
-for two versions to be independently published at once: a reimport always
-targets a brand-new current version and (when it actually changes
-anything) already forces `is_published → False`, exactly as before.
-`Product.is_published` is unchanged as a column and unchanged in meaning;
-`Product.current_version_id` is the new "which version would a fresh
-activation use" pointer it now gates.
-
-**Version-move semantics** (`engine.py:move_org_product_version`, wired
-at `POST /orgs/{org_id}/assessments/{assessment_id}/products/{product_id}/move-version`):
-a deliberate, explicit, per-tenant action — never automatic on import.
-Diffs the org's currently-pinned version against the target version
-per objective: newly-covered objectives get a contributor added exactly
-like a first activation (`pending_evidence` or whatever
-`contributor_added_status` says); objectives whose coverage was dropped
-lose their contributor and land in `needs_review` (responsibility
-recomputed from any surviving contributor, same precedent
-`deactivate_org_product` already established); objectives whose
-classification changed have their contributor repointed at the new
-version's row and land in `needs_review`; objectives unchanged between
-the two versions are left completely untouched, including which specific
-(immutable) `BaselineControl` row their contributor points at. Unlike
-deactivation, evidence is never archived — evidence already collected
-survives a version move. New evidence specs the target version introduces
-are fanned into tasks via the same dedup path activation uses (factored
-out as `_fanout_evidence_tasks`, shared by both). Every touched objective
-gets a `control_state_history` row and a `control_state.update` audit
-entry; the move itself gets one `org_product.baseline_version_move` audit
-entry naming both version numbers. SPRS recomputes at the end. 12 tests in
-`test_baseline_version_move.py` cover gained/lost/changed/unchanged
-objectives, evidence survival, the audit/history trail, SPRS regression,
-and the three rejection paths (same version, inactive `OrgProduct`,
-version belonging to a different product).
-
-**Non-negotiables, verified:**
-- **Existing assessments unchanged**: migration 0054 backfills every
-  existing `Product` to version 1 and pins every existing `OrgProduct` to
-  it, verified against wl-util-1's real data (not just an empty test DB)
-  by restoring a `pg_dump` of the live database into an isolated copy,
-  running the migration, and diffing counts: 4 products → 4
-  `product_baseline_version` rows, all 103 `baseline_control` rows
-  versioned, both `org_product` rows pinned, zero orphaned
-  `control_state_contributor` rows.
-- **SPRS unaffected**: the same real-data copy's two assessments scored
-  −199 and −204 before the migration; identical after, both as the stored
-  column value and as a fresh `recompute_sprs()` call.
-- **"Which tenants are on which version" answerable from the UI**:
-  `GET /admin/products/{id}/footprint` now returns `version_number` per
-  org (verified against the real-data copy: Acme MSP shows `version 1`
-  for both RocketCyber and DattoRMM); `GET /admin/products/{id}/versions`
-  lists every version; `ToolDetailPanel.tsx`/`ToolsLibraryPanel.tsx`/
-  `ProductCard.tsx` render all of it, including a "Move to vN" action on
-  the assessment board's product card when an org's pin is behind the
-  product's current version.
-
-**Landed:** bench-verified on an isolated wl-util-1 Docker Compose project
-(1292 backend tests, ruff clean, 139 frontend tests, `tsc -b` clean, `vite
-build` clean) per `docs/bench-stack-verification.md`, merged to `main`
-(`fb23b453b5`), deployed to `dev.wingrc.us` with a pre-flight `pg_dump`
-backup (`/backups/pre-baseline-versioning-20260917_194732.dump` in the
-`backend_backups` volume) per `docs/deployment.md`'s `--no-deps` sequence,
-and re-verified against the real post-deploy database (SPRS scores
-identical, counts as above).
-
----
-
 ### Q. Role-aware, user-arrangeable dashboard
 
 **Q.0 ✅ DONE (2026-10-27): the deliberate grid, role-aware defaults and
@@ -12241,41 +18189,6 @@ Live is three tenants and a handful of users today, so this is not
 urgent. It is the ceiling that Q.0's engineer screen, with two calls per
 load, reaches at half the users.
 
-### Workbook importer: scope, and the shared natural key (2026-10-09)
-
-Check 3 of the Lists follow-up deploy ("import Jarrod's real workbook")
-**passed as a dry run; the apply is deferred to L.1.** The dry run proved
-what the check existed for:
-
-- `CUI` resolved to `CUI Asset`.
-- `[PLACEHOLDER - reason]` cells survived verbatim.
-- No alias row warning appeared, because live predated that fix.
-
-It wrote nothing. The apply was not run because the dry run showed it
-would have created duplicates:
-
-- WL-DT26 under its placeholder serial, because Liongard keyed it by
-  hostname.
-- Jarrod by name, because Liongard keyed him by email.
-- 32 malformed "persons" from a multi-section users tab.
-
-**Missing rows are never acted on:** every apply path writes NEW/CHANGED
-only. The real WL-DT26 and Jarrod would have survived beside their
-duplicates, not been replaced.
-
-**Scope:** the workbook importer reads the Authorized-Entities *sample*
-shape, one header per tab. Jarrod's real 44-workbook library follows a
-richer convention (`docs/PLAN-list-library.md` §3) and needs L.1's
-importer. The two importers should converge, not coexist. Multi-section
-tabs are deliberately not taught to this one: §2a of that plan explains why
-`3.1.1a`'s rows are accounts, not people.
-
-**Next slice:** one natural-key derivation shared by both importers
-(placeholder serial → hostname fallback; email before name for people,
-with a name-keyed row surfaced as a possible match, never auto-merged), and
-source precedence on CHANGED rows (a connector-supplied field is reported
-as a conflict, never overwritten by a workbook).
-
 ### R. Deploy the image CI scanned, not an equivalent one (registry)
 
 **What R delivers, and what it does not (revised 2026-10-28).** R is the
@@ -12483,811 +18396,6 @@ runs `pytest` in it). What it would take, unmeasured:
 
 Not scoped. Recorded so a CI-green slice is not read as a tested image.
 
-### S. Local snapshots and an exercised restore (built and bench-verified 2026-11-01, alarm and partial writes 2026-11-02; on live 2026-11-03, first live restore test the same day)
-
-**Status: on live since 2026-11-03, and restored from there once, with
-Jarrod watching (below).** Deployed at `d0e040a` on Jarrod's go-ahead. The first two
-snapshots were taken by hand that night, one by Jarrod and one by Claude
-(`20261103T025845Z`, `20261103T030437Z`), and `/health` read `ok`. The
-schedule is a line in a crontab (`17 3 * * *`, host time UTC), installed
-by Jarrod. Its first run is seen as `20261103T031703Z`, the third
-snapshot.
-
-**The crontab was root's, not `wladmin`'s (found 2026-11-18, on Jarrod's
-walk).** This entry and `docs/deployment.md` said `wladmin`'s from
-2026-11-03 to 2026-11-18.
-- **How:** Jarrod added the line while `su`'d to root, so `crontab -e`
-  edited root's crontab.
-- **Where the log went:** `$HOME` in the line expanded to `/root`, so the
-  log is `/root/wingrc-snapshots.log`, owned by root, and the log path
-  the docs gave never existed (the carried "cron log path" walk).
-- **Nothing broke.** The job ran correctly all along.
-
-**The shape: two checks, each right about what it measured, and a third
-observation to reconcile them.**
-- **The configuration check** looked for the right thing in the wrong
-  place: `crontab -l` as `wladmin` said "no crontab for wladmin".
-- **The effect check** proved the job ran: a set every night at 03:17,
-  `/health` fresh, the rotations on 2026-11-17.
-
-Read alone, either check misleads. The configuration check says the job
-is not scheduled. The effect check says the job is scheduled as
-documented. A third observation, where the log lives, is what
-reconciled them. An effect check proves *that* something runs, not
-*where* or *as whom*.
-
-**Moved to `wladmin`'s crontab (Jarrod's decision, 2026-11-18, on
-Claude's recommendation).**
-- **What does not change.** Snapshot files are written by the
-  container's uid 10001 into a 0700 directory, whoever starts the job.
-  `wladmin` is in the `docker` group, which is root-equivalent, so the
-  job's reach through docker is the same either way.
-- **What changes:**
-  - **Root no longer runs a file others can write.** In the live
-    checkout `deploy/snapshot.sh` is owned by `claude`, group `wladmin`,
-    mode 775. Every account that can write it today is already in
-    `docker`, so nobody gained privilege through it. But a future
-    `wladmin`-group member without `docker` would have had root at the
-    next 03:17.
-  - **A bug runs with less.** The script's host-side steps (`cd`,
-    `docker compose config`, `python3`, the log write) ran as root.
-  - **The log can be read and the docs become true.** The log lands at
-    `/home/wladmin/wingrc-snapshots.log`, which `claude` can read
-    through the `wladmin` group.
-- **Order:** root's line is removed before `wladmin`'s is added, both
-  before 03:17 UTC, so no night runs twice. Root's log is copied to
-  `wladmin`'s path, so the history continues, and the original is kept
-  in place as evidence.
-
-**The staleness alarm caught a real event (2026-11-09): the first alarm
-in this product to do so.** wl-util-1 went down uncleanly at about
-02:15 UTC on 2026-11-07 and came back at 20:01 UTC on 2026-11-09. Nobody
-predicted it, and nobody was looking for it. When it came back, `/health`
-read `snapshots` `stale` at **77.3 hours** (newest `20261106T151723Z`,
-threshold 50), and msp_admin's banner was up.
-- **Why it matters.** Every reader built this fortnight was proven by a
-  deliberately broken input: the deploy gate, this age check, the scan
-  baseline, the conflict-marker step. This is the first to report
-  something true that nobody planted. The rule applied to each of them,
-  that a control needs a reader, has now paid out once instead of only
-  being argued for.
-- **How the outage was bounded.** It was read from what survives, not
-  from the system journal, which the `claude` account cannot read (as
-  `claude`, `journalctl` shows only that account's own entries):
-  - `last -x` records the 2026-11-06 13:27 boot and the next at
-    2026-11-09 20:01, with no shutdown between them.
-  - The backend's 30 s healthcheck log stops at 02:14:58 on 11-07.
-  - Postgres started with "database system was not properly shut down".
-- **What it cost.** No cron run had a host for three nights, so the
-  count stayed at 8. That is exactly the zero-run count, not a retention
-  fault.
-- **The cause: a power cut at Jarrod's home** shut down the wl-util-1 VM
-  (Jarrod, 2026-11-17). That fits what survives: a boot with no
-  shutdown before it, and Postgres reporting it was not properly shut
-  down. The journal was not read; the cause is his account of it.
-
-**The database after the crash (2026-11-09).** A clean start is not
-clean data, so this was checked, read-only:
-- **Recovery replayed 208 bytes of WAL** (`redo starts at 0/4C94A920`,
-  `redo done at 0/4C94A9F0`). The last checkpoint, at 01:32:32, was 43
-  minutes before the crash, but the database was idle: almost nothing
-  had been written since.
-- **Every table page was checksum-verified, by an operation that already
-  existed.** The reasoning, so the next person can reuse it:
-  - Data checksums are on (`SHOW data_checksums`).
-  - Postgres verifies a page's checksum each time it reads the page into
-    shared buffers, and shared buffers start empty after a reboot.
-  - The snapshot below ran `pg_dump`, which reads every row of every
-    table. So every table and toast page was read into shared buffers
-    after the restart and checked once: by the dump, or earlier by the
-    app.
-  - `pg_stat_database.checksum_failures` was 0. A crash discards those
-    counters, so the 0 covers exactly the window from 20:01, which
-    contains the dump. (`wingrc` had read 1,596 blocks against 1,142
-    table and toast pages.)
-
-  This is better evidence than most checks built on purpose, and it cost
-  nothing new. After any unclean shutdown on a host with checksums on,
-  the next snapshot is the integrity check of the tables. Read
-  `checksum_failures` after it. It does not cover indexes, and it
-  detects damaged pages, not rows that are logically wrong.
-- **0 invalid indexes** in `pg_index`.
-- **The 215 btree indexes are unverified, and that was accepted (Jarrod,
-  2026-11-09).** `amcheck` (1.5) is available but not installed, and was
-  not installed. The reasons:
-  - **The residual risk is correctness, not loss.** A corrupt btree gives
-    wrong query results, such as missing rows. It does not lose data.
-    The tables are checksum-verified, indexes are WAL-logged, and an
-    index can be rebuilt from its table at any time.
-  - **The crash was about as benign as an unclean shutdown gets:** 208
-    bytes of replay on an idle database.
-  - **Installing an extension is a schema write to live,** and a write
-    to a live database goes through an audited command or does not run.
-    An exception for a diagnostic would be a worse precedent than the
-    uncertainty it removes.
-
-  **The remedy, if a query ever returns something that looks wrong:**
-  `REINDEX` the indexes behind it. That is also a write to live, so it
-  goes through the audited path too. **No such command exists today.**
-  If an index ever needs rebuilding, writing that command is part of the
-  fix, not a prerequisite that blocks it: a REINDEX would be wanted
-  during an incident, when "the remedy is unavailable" is the wrong
-  answer. The rule's purpose is that a live write is recorded, not that
-  it can't happen.
-
-  **If index verification is ever wanted,** it arrives as an audited CLI
-  command (dry-run by default, an audit row saying why), never as an
-  exception to the rule.
-
-  **Not a way around it: running `amcheck` on a restored copy.** It
-  looks as if it resolves the tension, and it doesn't. `pg_restore`
-  rebuilds every index from its table, so a copy's indexes say nothing
-  about live's. Don't propose it.
-
-**The first run of the fixed retention (2026-11-09 20:44 UTC, by hand,
-with its output read as it ran).** The fix (#89) had reached live on
-2026-11-06, but the outage meant no run had used it. Predicted before
-the run: 8 sets on disk, so 9 kept, none rotated,
-`9 snapshot(s) kept (keep is 14)`. Observed: exactly that, with no
-`rotated out` line. Snapshot `20261109T204408Z`: 61 tables, 4329 rows,
-25 objects. It was taken by `deploy/snapshot.sh` and the backend image at
-`e3197d9`, with no keep override. `/health` then read `count` 9, `ok`,
-and the banner cleared. Log:
-`~claude/wingrc-snapshot-runs/20261109T204406Z-by-hand.log`.
-- **`20261106T151723Z` is the last set from before the crash.** No
-  restore from this host has been confirmed since the 2026-11-03 test,
-  which makes a live restore test of a pre-crash set more pressing.
-  **Restore-tested 2026-11-17, 14:37 UTC, pass,** run at `8f67ee6` at
-  Jarrod's offer, before the rotation reached it (the 11-19 nightly run,
-  after that day's deploy snapshot):
-  - schema head `0073`, as the manifest records;
-  - 61 tables, 4,279 rows;
-  - SPRS recomputed on both assessments, matching the stored score;
-  - all 13 objects named by rows fetched, 25 in the set;
-  - 3 stored credentials decrypting under `prod-wl-util-1-2026-09-11`;
-  - nothing left behind: the before and after state diff is empty.
-
-  Record: `~claude/wingrc-deploys/20261117T143722Z-restore-test-20261106T151723Z/`.
-  The data from before the unclean shutdown restores, with its objects
-  and its credentials.
-
-**Disk headroom reclaimed, with the snapshots shown untouched
-(2026-11-17, 02:12 to 02:14 UTC).** `snapshot-create` refuses when less
-than 10% of the filesystem would remain, so headroom is what protects the
-nightly snapshot. On 2026-11-12 it stood about 2 GiB above that floor,
-mostly taken by Claude's old bench images and the build cache. Jarrod
-approved removing both; volumes were not pruned.
-
-- **What ran,** as `claude` on wl-util-1: `docker rmi` of the 78
-  `wingrc_verify_*` image tags (no container, running or stopped, used
-  one), then `docker builder prune -af` (759 cache entries, 15.45 GB,
-  none in use).
-- **Disk:** 36.34 GB used of 45.62 (84%, 6.93 GB free) before; 19.11 GB
-  (45%, 24.16 GB free) after. 17.2 GB freed.
-- **The snapshots, read the same way before and after:** a `stat` of
-  every entry under `/var/lib/wingrc-snapshots` (type, size, mtime,
-  path), through a read-only mount. Both times: 927 entries, 82,898,572
-  bytes, 14 sets, oldest `20261105T031703Z`, newest `20261116T031703Z`,
-  the same listing hash, and `diff` of the two listings empty.
-- **`/health`, before and after:** snapshot `count` 14, newest
-  `20261116T031703Z`, `ok`, all components `eade513`.
-- **Also unchanged:** the five volumes (`trivy-cache` and live's four)
-  and the five live containers, with their uptimes.
-- **Where it is:** `~claude/disk_state.sh`, `~claude/disk-before.txt`,
-  `~claude/disk-after.txt`, and the two listings
-  `~claude/snaps-before.txt` and `~claude/snaps-after.txt`.
-- The pre-deploy snapshot taken next, `20261117T021450Z`, rotated out
-  `20261105T031703Z`, as keep 14 predicts. That came after the after
-  reading, so it is not part of the comparison.
-- The prune emptied the cache, so #103's deploy rebuilt every layer.
-
-**The first live restore test (2026-11-03, 14:41 UTC, Jarrod
-watching).** Run at `75fb484` as built, with a probe (#79) to show the
-rows themselves. Record:
-`~claude/wingrc-deploys/20261103T144114Z-restore-test-20261103T031703Z/`.
-
-- **The subject: two deletions Jarrod made on live that afternoon.** An
-  edit to list `3-10-1a-phys-access-own` (Acme MSP) removing its
-  `Visitor` row, at 12:39:30.65 UTC, and the asset `ASSET-0003` deleted
-  from scope, at 12:41:03.19 UTC. Both times are from live's audit log.
-- **The ordering, shown, not assumed.** Snapshot `20261103T031703Z` (the
-  first cron run) dumped the database at 03:17:03.74 and finished its
-  object copy at 03:17:04.04, by its manifest's `window`: 9 h 22 m before
-  the first deletion. The host and database clocks read the same second.
-  No snapshot falls between it and the deletions.
-- **Did the deletions destroy anything? One did, one did not.**
-  - **The list row: nothing destroyed.** The edit wrote version 4; version
-    3, holding the row, is still on live. Restoring it shows the snapshot
-    captured that morning's state, not that lost data came back.
-  - **The asset: destroyed.** `DELETE /scope/{id}` is `session.delete`.
-    Live keeps only the audit row's type and key; every attribute was
-    gone. This is the subject that tests recovery.
-- **Every check, with its number:**
-  - schema head `0071_evidence_archive_cause`, as recorded: PASS;
-  - row counts, 61 tables and 4,101 rows, each table as recorded: PASS;
-  - SPRS recomputed for both assessments against the stored scores (the
-    manifest's -199 and -204): PASS;
-  - object bytes, 13 keys named by rows, each fetched and compared by
-    SHA-256: PASS;
-  - object set, exactly the manifest's 25: PASS;
-  - credentials, 3 decrypted under key label
-    `prod-wl-util-1-2026-09-11`: PASS;
-  - no key value in the record or the snapshot: PASS.
-- **The rows found in the restored copy:**
-  - `ASSET-0003`, id `25769d52-b463-48fa-a559-24c216bc8641`, Acme MSP: a
-    `device`, `SPA`, active and in boundary, from
-    `authorized-entities.example.xlsx`, with all 18 of its attributes.
-    One row with that key. The values are in the record's `probe.txt`,
-    not here: the repository is public.
-  - the list's versions 1 to 3 and no version 4; version 3 holds both
-    rows, the removed `Visitor` row among them.
-- **Cleanup, by comparison.** Volumes, containers and networks were
-  listed before and after, by the script and by hand, and both
-  comparisons were empty. The snapshot directory was unchanged: the
-  same three ids, the same three manifest hashes, the same 82 files, the
-  same hash over all of them. Live's containers kept running throughout.
-- **Live was not restored over.** `ASSET-0003` stays deleted and the list
-  stays at version 4 unless a person re-adds them in the app.
-
-**What it proved:** a snapshot the schedule took restores whole into an
-empty database and bucket on this host, every check passes on production
-data, and a row the application hard-deleted can be read back from it
-in full, nine hours later.
-
-**What it did not prove:**
-
-- **Recovery of live.** The procedure in `docs/deployment.md`,
-  "Recovering" (fresh volumes, `wingrc_app`'s password, pointing the stack
-  at them) has never been run. Nor has putting one row back: that is a
-  person re-entering it in the app.
-- **Anything off this host.** Same host, same disk, as decided.
-- **Loss bounded by the schedule.** A recovery from this snapshot would
-  have lost everything after 03:17, the deletions included; daily
-  snapshots mean up to a day.
-- **Recovery without the key.** The key was present. Its loss is the
-  `wrong-key` mutation's bench result, not a live one.
-- **The list case proved capture, not recovery,** because nothing about it
-  was destroyed.
-
-**Found on the way: 12 objects no row names.** They are in the snapshot
-because they are in live's bucket, and they predate it by weeks, so they
-are not window effects. Eleven are under Acme MSP's `evidence/` prefix,
-with no `evidence` row and no audit row for their ids; one is a product
-document uploaded 2026-09-15 whose row is gone. That fits the delete
-paths that removed rows and kept bytes before 2026-10-19, but the cause
-is not established. A read, for whoever picks it up.
-
-**The schedule depends on the live checkout (recorded 2026-11-03).** The
-nightly run is `deploy/snapshot.sh` from `/home/wladmin/dev/wingrc`. No
-deploy has yet left the checkout in a state that would stop the
-snapshot; this records the coupling before it matters, not a failure
-that happened. What would stop it:
-
-- **a `docker-compose.yml` that does not parse,** from conflict markers or
-  a bad hand edit: the script's first step is `docker compose config`;
-- **`deploy/snapshot.sh` itself broken or missing,** the same way;
-- **a deploy or rollback to a commit before #74,** which has neither the
-  script nor the backend's `snapshot-create` command;
-- **the checkout moved, re-cloned elsewhere or made unreadable to
-  `wladmin`,** so the cron line's `cd` fails.
-
-A dirty tree matters only when it touches those two files. The only
-signal is the banner, up to 50 hours later: a failed run writes only to
-`wladmin`'s `~/wingrc-snapshots.log` (root's `/root/wingrc-snapshots.log`
-until 2026-11-18; item S's status above). Not a fix, only so that a broken
-deploy's reach is known in advance.
-
-**Jarrod's decisions (2026-11-01), both deliberate:**
-
-- **Same host, accepted explicitly.** The destination is not off-host and
-  not cloud. So this is **not a backup**, and nothing calls it one: it is
-  a *local snapshot*.
-  - **Protects against:** a bad migration, an application bug that
-    deletes data, a destructive CLI run, operator error. This product has
-    produced that failure: the evidence-lifecycle slice found three
-    hard-delete paths in shipped code, and the objective's old ✕
-    destroyed stored bytes.
-  - **Does not protect against:** losing the host, disk failure,
-    ransomware that reaches the host, or the snapshot directory being
-    removed. The 2026-09-23 orphaned volume shows how easily storage comes
-    and goes on that host.
-- **No stopgap.** Live has had no copy of any kind since 2026-10-09 (below),
-  and he chose to leave it so until this lands rather than run an interim
-  dump. That was a decision, not an oversight.
-
-**Jarrod's task, by key label, off-host:** record every configured
-`WINGRC_CREDENTIAL_ENCRYPTION_KEYS` key in a password manager that is not on
-wl-util-1. A perfect restore of both stores without the key leaves every
-stored connector credential unreadable for good. The key is in the
-environment, not in the database or the snapshot. It costs one action, and
-it is the difference between "the host died" and "the host died and the
-credentials are gone forever". The labels are in each snapshot's
-manifest; the values are never written anywhere by this slice.
-
-**The finding: a database-only restore is hollow, and this entry's own
-check would have passed it.** There are two stores. Evidence bytes are in
-MinIO, and the database holds their keys. Restore the database alone and
-every objective shows its evidence attached, every bundle lists its
-artifacts, every count is right, and none of the bytes exist. The check
-this entry originally proposed (row counts and `recompute_sprs`) reads only
-the database. On the bench it **passed** that restore. That is the
-`empty-objects` mutation below: row counts PASS, SPRS PASS, object bytes
-FAIL.
-
-**What was built:**
-
-- **`backend/app/snapshots.py`** and the CLI commands `snapshot-create`,
-  `snapshot-restore` and `snapshot-verify`. A snapshot is one set: a
-  `pg_dump` taken inside an exported Postgres snapshot, every object in
-  the bucket, and a `manifest.json` written last. The manifest records
-  the schema head, per-table row counts and each assessment's stored SPRS
-  score, all read in that same database snapshot, plus the size and
-  SHA-256 of the dump and of every object.
-  - The set is built as `<id>.partial` and renamed when complete.
-  - A restore refuses a set whose files do not match its manifest, so the
-    manifest is what stops a mismatched pair.
-  - A restore refuses any target database or bucket that is not empty, so
-    it cannot overwrite data.
-- **`deploy/snapshot.sh`** takes a snapshot. **`deploy/restore-test.sh`**
-  is the restore test, plus the mutation check.
-  - **A probe (2026-11-03):** `WINGRC_RESTORE_PROBE=<file.sql>` runs a
-    read-only query in the restored copy after verification, into the
-    record's `probe.txt`. Added for the first live restore test, which
-    has to show the deleted rows themselves, not a count one higher. On
-    the bench (`wingrc_verify_probe`), four runs of one snapshot: no
-    probe passed as before (`probe: none`); a reading probe returned its
-    rows and passed; `DELETE FROM control` was refused ("cannot execute
-    DELETE in a read-only transaction") and failed the verdict; a query
-    on a missing table failed it. Each run's `state.diff` was empty.
-    Read-only is a default a probe could turn off, so it guards against a
-    mistake, not a hostile probe.
-- **`/health` reports `snapshots`, and msp_admin gets a banner** when they
-  are stale (2026-11-02, below).
-- **`docs/deployment.md`, "Local snapshots (not a backup)"**, is the
-  operator's page.
-
-**The consistency window.** The dump comes first and the object copy after
-it; on the bench they were seconds apart. Every upload path stores the
-bytes before committing the row, so a row in the dump names an object that
-already exists, and the later copy finds it.
-
-- **Objects written during the window** are copied with no row naming
-  them. Verification reports them as unreferenced, not as failures.
-- **A delete during the window** is the one exception: a logo replaced,
-  or a product document deleted, after the dump. The dump then names an
-  object the copy no longer finds. `snapshot-create` checks every key the
-  dump's rows name against what it copied, records any it did not find
-  as `missing_at_snapshot`, and exits 3.
-- **Telling them apart.** Verification reports a `missing_at_snapshot` key
-  as missing *when the snapshot was taken*. A key lost by the restore is
-  reported as "the restored bucket has no such object". The two
-  conditions have different messages.
-
-**Every check was seen failing (bench, 2026-11-01, `wingrc_verify_s`,
-synthetic data only).** Each mutation broke a restore of snapshot
-`20261101T214424Z` on purpose. The harness passes a mutation only if the
-targeted check fails.
-
-| Mutation | What broke | Result |
-|---|---|---|
-| `empty-objects` | database restored, bucket left empty | object bytes FAIL (all 9 named keys), object set FAIL; row counts PASS, SPRS PASS |
-| `missing-object` | one evidence object deleted after restore | object bytes FAIL, naming that key |
-| `corrupt-object` | every byte of a 1-byte object flipped, same size | object bytes FAIL on SHA-256 |
-| `wrong-key` | verified with a freshly generated Fernet key | credentials FAIL (`liongard`, label `dev`); all else PASS |
-| `row-deleted` | one `audit_log` row deleted | row counts FAIL (`audit_log` 1 vs 2) |
-| `score-changed` | every `control_state` flipped met/not met | SPRS FAIL (-133 vs -189, -68 vs -188) |
-| `schema-head` | `alembic_version` set to `mutated` | schema head FAIL |
-| `not-empty` | restored twice into one database | second restore refused (281 relations, schema `auth`) |
-| `mismatched-dump` | this set with the next snapshot's `db.dump` | restore refused: the dump does not match the manifest |
-| `mismatched-objects` | this set with the next snapshot's objects | restore refused: 10 objects not in the manifest |
-
-The harness's own checks were broken the same way, using edited copies of
-the script that were not committed:
-
-- **Teardown removed:** the restore-test verdict FAILED, with 3 volumes, 2
-  containers and a network in `state.diff`. They were then removed by
-  hand.
-- **A key value written into the record:** FAILED on the record's key
-  grep.
-- **A key value planted in the snapshot directory:** FAILED on the
-  snapshot's key grep.
-
-The unmutated restore test passed with every check PASS, and the volume,
-container and network lists before and after were identical.
-
-**The cap.** All three refusals left the existing snapshots byte-identical,
-checked by size and manifest hash before and after:
-
-- a 1 MB cap: refused;
-- 90% of the disk required to stay free: refused (8.4 GB free on
-  wl-util-1's 43 GB root);
-- the lock held by another process: refused.
-
-`WINGRC_SNAPSHOT_KEEP=2` rotated out the oldest only after the new
-snapshot was complete.
-
-**The disk filling partway through a write: exercised 2026-11-02.** On
-2026-11-01 this was reasoned through, not observed. The free-space
-estimate is conservative (20 MB estimated against 6.7 MB written), so the
-cap alone never lets a write run out of room, and something else has to
-fill the disk at the same time. On the bench the snapshot went to a
-200 MB tmpfs volume. A second container waited for a `.partial`
-directory to appear and filled the volume with `dd`.
-
-- **What happened:** the dump (408 KB) was written, then the object copy
-  hit `OSError: [Errno 28] No space left on device`, and
-  `snapshot-create` exited 1.
-- **What it left:** nothing. The handler removed the `.partial`
-  directory. The earlier snapshot in the same volume still passed
-  `validate_set`, all 10 objects, and the age reader named it.
-- **Recovery:** with the fill removed, the next run completed normally.
-- **The other path:** a dump that fails partway, rather than the object
-  copy, leaves its `.partial` until the next run removes it. That was not
-  forced. A `.partial` is never read as a snapshot, as the next paragraph
-  shows.
-- **What the test itself left: three anonymous volumes.** The helper
-  containers came from `postgres:18`, which declares a `VOLUME`, and ran
-  without `--rm`. That is a small echo of the 2026-09-23 orphaned volume
-  this item was written around. The difference is that the before-and-after
-  volume list caught them on its first real outing, and the report said so.
-  Removing them was left to Jarrod.
-
-**A partial write cannot be restored, and cannot fool the age reader
-(2026-11-02).** The manifest is written last, after every byte is
-fsynced, and the set is renamed from `.partial` only after that. A write
-that dies leaves a `.partial` directory. If the rename could somehow
-happen without the manifest, it would leave an id with no manifest. Both
-cases were confirmed, not assumed:
-
-- **Restore refuses it.** The new `no-manifest` mutation restores a copy
-  of a set with only its manifest removed: `refusing: … has no
-  manifest.json; it is not a finished snapshot`, before the database or
-  the bucket is touched. The harness check was itself broken once: with
-  the manifest kept, the same run FAILED with "expected the restore to
-  refuse".
-- **The age reader ignores it.** It counts only a directory named as an
-  id that holds a manifest. It never reads directory mtimes or the newest
-  file. On the bench the good snapshot was renamed 60 hours back. A copy
-  with every file but the manifest was planted as the newest id with the
-  newest mtime, beside two `.partial` directories. `/health` read
-  `stale`, age 60.0, naming the backdated snapshot, count 1.
-  `tests/test_snapshots.py` holds the same case. Removing the manifest
-  condition from `complete_snapshots` fails it, and the `none` test too.
-
-**What the age reader does.** `/health`'s `snapshots` field reports the
-newest complete snapshot's id and age. It reads `none` when the directory
-has no finished set, and `not configured` when the directory is not
-mounted.
-
-- **Proven by backdating:** the bench read `ok` at age 0.0, then `stale`
-  at 30.0 hours after both snapshots were renamed 30 hours back. That was
-  against the first limit, 26 hours. Against 50 it read `stale` at 60.0
-  (2026-11-02).
-- **It never changes `status`.** `deploy.sh` waits on `status`, and a
-  restart takes no snapshot.
-
-**Who is told: msp_admin, by the TLS banner's path (2026-11-02).** As
-first built, the reader had no reader. `/health` said `stale`, and the
-only people to see it were whoever opened `/health` and whoever read the
-next deploy record. That is a cadence with nothing watching it, the shape
-rejected for the apt pin and the one that let six red CI runs pass
-unnoticed. So the alarm now goes where the TLS expiry alarm goes, a path
-proven on live in both directions (2026-10-17). It is a red banner for
-msp_admin on every screen, beside the TLS one, fed by
-`GET /admin/scheduled-jobs/snapshots`.
-
-- **It fires on** `stale`, `none`, `invalid` and `unreadable`. It is quiet
-  for `ok`, and for `not configured`, a deployment with no snapshot
-  directory mounted. `snapshots.status()` carries the rule as
-  `attention`. A test holds every case, and narrowing the rule to `stale`
-  alone fails it.
-- **It is not a job.** The TLS check is a worker job because its reading
-  is a network fetch. Snapshots are taken by a host cron, and the backend
-  reads its own read-only mount on each request, so the alarm has no
-  reading of its own that could go stale.
-- **The threshold is 50 hours: two daily runs plus two hours.** One
-  missed run is a blip, and it leaves the newest just under 48 hours old
-  when the next run starts. Two missed runs is a stopped job. The two
-  hours are for the run itself, so a slow run after one miss does not
-  fire. A test pins the default between 48 and 50. It was 26 hours, which
-  would have fired on every single missed run.
-- **It is a constant, not derived from the schedule (reviewed
-  2026-11-02).** The schedule is a host crontab line, and the backend
-  reading the directory cannot see it. Deriving it from the spacing of
-  past snapshots was rejected, because a hand-run snapshot shortens the
-  spacing and would make the next gap look like a stopped job. So the
-  connection is written down beside the cron line in `docs/deployment.md`:
-  a weekly schedule at 50 hours is a banner red all week, and an hourly
-  one is a banner that never fires. The retention count, 14 snapshots, is
-  tied to the schedule the same way.
-- **Until this review the limit could not be changed without a
-  rebuild.** `docker-compose.yml` never passed
-  `WINGRC_SNAPSHOT_MAX_AGE_HOURS` to the backend, so setting it in the
-  host `.env` did nothing. It is passed through now, with a default that a
-  test holds equal to `config.py`'s.
-- **`none` fires too,** because no snapshot is the state the alarm exists
-  for. **On live it will show from the deploy of this slice until the
-  first snapshot.** That is true, and it is a third deploy effect to
-  expect. Jarrod's reviewer agreed it should: an alarm that waits to be
-  enabled never fires if enabling is forgotten. **But the window should be
-  short, with the schedule turned on in the same session as the deploy,**
-  because a red banner people expect is one they stop reading.
-- **What it does not do: page anyone.** Like the TLS banner, it reaches
-  whoever signs in as msp_admin. There is no mail relay by design.
-
-**Permissions.** The snapshot directory is
-`/var/lib/wingrc-snapshots/<project>/`, mode `0700`, files `0600`, owned
-by the image's uid 10001. That uid and root can read the dumps, and so can
-the `docker` group, which is root-equivalent on that host. It is a host
-directory rather than a named volume, so `docker compose down -v` cannot
-remove the snapshots along with the data.
-
-**Encryption at rest: none.** On the same host the key would sit beside
-the data, so encrypting would be a gesture. It becomes real with an
-off-host copy whose key stays elsewhere.
-
-**No key value appears anywhere:** not in output, logs, manifests or test
-fixtures. The restore test greps its record and the snapshot for every
-configured key value, and fails on a match or on a grep error. The unit
-test that carries a key uses compose's public dev key and asserts it does
-not reach the labels.
-
-**Not done, deliberately:**
-
-- recovery of live itself, the procedure in `docs/deployment.md`;
-- an off-host copy;
-- any alarm beyond the msp_admin banner.
-
-**The restore test's record is filed with the deploy records
-(2026-11-02).** It used to go to `~/wingrc-restore-tests/`, a place only
-its author knew. It now goes to `~/wingrc-deploys/<UTC>-restore-test-<id>/`,
-beside `deploy.sh`'s `<UTC>-<sha>/`. Its `restore-test.txt` is in
-`deploy.txt`'s shape:
-
-- commit, time and user;
-- the snapshot;
-- each step's exit;
-- the verdict.
-
-One directory answers "what has been done to this host". A record nobody
-else could find is how the 2026-09-23 orphaned volume survived. Taking a
-snapshot writes no record there: the snapshot directory is its own record,
-and a daily entry would bury the deploys.
-
-**The restore writes no audit row, and that stands (reviewed
-2026-11-02).** Its target is empty by construction. More to the point, the
-verification *is* a comparison of the restored database against its
-source: the row count of every table, the schema head, every SPRS score.
-A restore that wrote a row could not be compared against its source, and
-that comparison is the verification. Its record is the restore test's
-directory, above.
-
-#### History: the entry as first written
-
-**WinGRC's own production database has no defined backup, retention, or
-restore-test policy.** It holds two tenants' compliance records.
-
-Until 2026-10-09, 24 ad-hoc pre-deploy `pg_dump` files (Sep 12 – Oct 7)
-papered over that. They sat in `~claude/backups` and the live
-`wingrc_backend_backups` volume. They are being deleted deliberately, once
-the Lists follow-up deploy's verification passes, because an untracked
-full copy of production data is a liability, not a backup.
-They were never a regime: unscheduled, unencrypted, unrotated, on the same
-host as the database, and never restored. **The restore has never been
-exercised.** That is the part that usually turns out to matter.
-
-Not designed here. Whoever picks this up decides at least:
-
-- schedule;
-- retention and rotation;
-- off-host destination;
-- encryption at rest;
-- who can read the dumps;
-- a periodic restore into an isolated stack, with row counts and a
-  `recompute_sprs` check (the technique in the bench-verification doc's
-  live-copy procedure).
-
-The restore test is the deliverable. The dump alone is not.
-
-**Consequence as of 2026-10-09: the live database has no backup at all.**
-That afternoon the 24 ad-hoc deploy dumps were deleted:
-
-- 4 in `~claude` on wl-util-1;
-- 20 in the `wingrc_backend_backups` volume. An earlier count of "21" was
-  a miscount.
-
-So was an orphaned Docker volume, `70ccd0…` (created 2026-09-23 and left by
-a bench live-copy restore). It turned out to hold a **full copy of
-production**: Acme MSP, Winsorlabs, Test Customer A, the same scope rows,
-5 users and 2 contacts. Nothing tracked it, which is the argument for this
-item in one example.
-
-No database copy of any kind now exists on that host. That is the correct
-state for ad-hoc deploy dumps and the wrong state for a production system;
-this item is what fixes it.
-
-**The restore has never been exercised. Not once, by anyone.** True
-from this entry's first writing until 2026-11-03, 14:41 UTC: the first
-live restore test, above, restored a scheduled snapshot of production
-into a throwaway project and read a hard-deleted row back from it. Live
-itself has still never been recovered from a snapshot.
-
-### T. The list export carries what the list is for, and who owns it ✅ DONE (2026-10-17, with L.4)
-
-Shipped inside L.4: the export now carries What goes here, Responsible
-and Review cadence. The other half, an export that reads back through the
-importer as a template, is **withdrawn permanently** (2026-10-18). This
-is not a deferral. An export is a customer's records, and CLAUDE.md's
-product invariants say a customer's content never becomes template
-source.
-
-### U. The login form shows a validation error as "[object Object]" ✅ DONE (2026-10-20)
-
-**Built in the Done entry "The visual batch: V, L.9 and U".** No caller
-inspects the message, and the login test reads what the form shows.
-
-**Found on the L.2.2 bench (2026-10-15).** Signing in with an address
-the validator rejects (a reserved domain such as `.test`) returns
-FastAPI's 422, whose `detail` is a list of objects, and the login form
-shows **"[object Object]"**. Pre-existing and out of L.2.2's scope -- but
-it is on the first screen anyone sees, an assessor given access
-included.
-
-The cause is general: `api.localLogin` does `new Error(body.detail ??
-...)`, and 28 calls in `frontend/src/api.ts` share that line. Any of them
-renders an object `detail` (a 422 list, or a `{message, ...}` 409) the
-same way. `api.ts`'s `detailText` (added in L.2.2 for the list routes)
-already turns both shapes into a sentence. The fix is to route the 28
-through it, with a test that a 422 on login shows the validator's
-message.
-
-### V. The app's secondary text passes AA contrast ✅ DONE (2026-10-20)
-
-**Built in the Done entry "The visual batch: V, L.9 and U"**, with every
-`--muted` context measured. The objective's archived evidence was the one
-that failed even on the new token, because it was also drawn at opacity
-0.85.
-
-**Found in L.8 (2026-10-16).** The shared `--muted` token (`#6c757d`,
-`styles.css`) is **4.45:1** on the app's `--bg` (`#f8f9fa`) -- under
-WCAG 2.x AA's 4.5:1 for body text. It is the colour of every
-`field-hint`, every `contact-sub` line and every `.contacts-table`
-header: 81 `var(--muted)` uses in the CSS, plus a few literal `#6c757d`.
-In a compliance product, an accessibility defect on every screen is not
-cosmetic; and "just under AA" is the kind of finding that stays just
-under AA for a year if it is a note rather than an item.
-
-**The slice:** change the token, not its uses -- `#5c636a` is 5.8:1 on
-`--bg` and 6.1:1 on white, and is what L.8 already uses on the list page
-(`.list-library-detail` overrides `--muted`; that override goes when the
-token changes). Then measure every place `--muted` sits on something
-other than `--bg` or white (tinted badges, notices, table hovers) and
-report each ratio, since a token that passes on one background can fail
-on another. Check the literal `#6c757d` uses too: L.8's example cell is
-`#6c757d` on `#f1f3f5` at 4.2:1, deliberately faint and held to the 3:1
-a placeholder needs, so it stays -- say so rather than sweeping it up.
-Frontend only; screenshots of three or four screens before and after.
-
-### Marking an objective met is recorded nowhere ✅ DONE (2026-10-20; the Done entry "Every change a request makes is audited, and a check enforces it")
-
-**Found 2026-10-20, by the sweep that the evidence section's live walk
-prompted. Confirmed in code.** `PATCH .../control-states/{id}`
-(`patch_control_state`) sets an objective *met*, *not met* or any other
-status. It writes no audit row. The `control_state_history` row it does
-write has no actor column. So nothing records who asserted that a
-control is met.
-
-This outranks everything else here. "Who said this is met?" is the
-first question an assessor asks. The SPRS score is computed from
-exactly those assertions (`recompute_sprs` over `control_state`), so
-today the score derives from claims nobody is recorded as making.
-
-**How it was found.** The walk showed that detaching evidence is
-audited and uploading it is not, and that deactivating a tool is audited
-and activating it is not. A sweep of every mutating route (107
-POST/PUT/PATCH/DELETE) followed each into `app.*` for a `log_event`
-call. Each route it flagged was then read by hand, because the static
-pass misses calls made through a module attribute. List and document
-links, their move-forward and unlink, and MFA enrolment were flagged,
-and are in fact audited.
-
-| Operation | Route | Audited? |
-|---|---|---|
-| **Mark an objective's status (*met*, *not met*, ...)** | `PATCH .../control-states/{id}` (`patch_control_state`) | **No, and no actor anywhere** |
-| Upload evidence to an objective | `POST .../control-states/{id}/evidence` (`upload_evidence`) | **No** |
-| Attach evidence as a link/reference | `POST .../evidence/references` (`add_references`) | **No** |
-| Activate or reactivate a tool | `POST .../products/{id}/activate` | **No `org_product.activate`.** The restores it does are audited. A first activation restores nothing, so it leaves no audit row: the magic loop's flips are in `control_state_history` only |
-| Change an evidence task's status (e.g. to *n/a*) | `PATCH .../evidence-tasks/{id}` | **No** |
-| Write implementation statements | `PUT .../controls/{id}/statements` (`upsert_statements`) | **No.** The statement row keeps who edited it, but there is no audit row |
-| Start an assessment | `POST .../assessments` | **Only** its RACI copy-forward; no `assessment.create` |
-| Create an org | `POST /orgs` | **No** (nor the memberships it provisions) |
-| Set a password from an invite | `POST /auth/set-password` | **No** (the invite is audited) |
-| Collect a task's evidence (file or reference) | `.../evidence-tasks/{id}/collect` | Yes, `evidence_task.collect` |
-| Approve or reject an asset | `.../changes/{id}/approve`, `/reject` | Yes |
-| Create, version, publish or tag a document | `documents.*` | Yes |
-| Adopt a template; create, version or tag a list | `list_definitions.*` | Yes |
-| Link, move forward or unlink a list or document as evidence | `list_evidence.py`, `document_evidence.py` | Yes, plus their own event tables |
-| Create, edit or delete a contact; add or remove a role | `contacts.*` | Yes |
-| Scope create, edit, import apply | `scope.*` | Yes |
-| RACI assign, bulk assign, unassign | `raci.*` | Yes |
-| Users, memberships, tokens | `users.*` | Yes |
-
-**The pattern is old code against new, not destructive against
-constructive.**
-- No destructive route is unaudited. But not every constructive route
-  is unaudited either.
-- Every unaudited route is in the assessment core: control state,
-  evidence, tasks, statements, activation, assessment and org creation.
-  That is the code written first.
-- Every module built later (documents, lists, contacts, scope, RACI,
-  users) audits additions and removals alike.
-- The convention ("every state change writes an `AuditLog` row") was
-  set after the core was written, and never applied backwards. Removals
-  were audited later, one at a time, when someone worried about
-  destruction, as `delete_evidence`'s exemptions were.
-
-**That makes enforcement the fix, not the rows.** The rule exists and
-nothing enforces it. The rows are mechanical once the list is fixed. A
-route-table test that fails when a mutating route writes no
-`log_event` is what keeps the next module, or the next route in an old
-one, from drifting back. It follows the pattern of I.1's deny-by-default
-harness for authorization. The framing also says where else to look:
-any old-core write path outside the routers, such as the CLI and the
-scheduler.
-
-**The slice (backend only):**
-- The enforcing test first. **Preferred: a behavioural check, which
-  tests what a route writes. The fallback is a method-based check, which
-  tests its HTTP verb.** This is not an even choice left to the slice.
-  If it were, the cheaper one would get built and its exemption list
-  would exist forever.
-  - **Why behaviour.** The verb is a proxy for behaviour, and the proxy
-    drifts. `require_write()` gates by HTTP method for the same reason,
-    and the kiosk role ran into it. All four of the likely exemptions
-    (the workbook import dry run, the baseline-import dry runs, research
-    URL suggestion, MFA enrolment's first step) are POSTs that write
-    nothing. A behavioural check never includes them, so there is
-    nothing to exempt. It also stays true when someone adds a fifth
-    dry-run POST without thinking about the test.
-  - **The shape.** In the test harness, a session `after_flush` listener
-    records which tables a request inserted into, updated or deleted
-    from. If any of them is not `audit_log`, the request must also have
-    written an `audit_log` row. Installed in `conftest.py`, it checks
-    every request the existing suite already makes, at no extra cost per
-    route.
-  - **What it costs, and what it does not cover.** A route is checked
-    only on the paths some test drives. So it needs a companion: every
-    mutating route has at least one test that reaches a write. That one
-    can be static (route table against test coverage).
-  - **Its exemption list moves to tables, and it does not vanish.** Some
-    writes are bookkeeping, not a state change a person makes: a login's
-    session row, a notification, an SPRS snapshot, a rate-limit
-    counter. Those tables are exempt, each with a written reason. That
-    list is shorter, and changes far less often, than a list of routes.
-  - **Every exemption carries its reason, and the test enforces it.**
-    Whichever check is built, its exemptions are a dict from name to a
-    written reason, and the test fails on an empty reason. An exemption
-    list is only as strong as the friction of adding to it. If one line
-    silences a new entry, the rule becomes a formality, which is how
-    `delete_evidence`'s exemptions accumulated, one sensible entry at a
-    time. Writing the reason is what makes someone ask whether they are
-    exempting or evading. The precedent is `test_list_builder.py`'s
-    `_SETTLED`, with one step further: there the reasons are a comment
-    above a set, so nothing requires one per entry.
-  - **The method-based fallback,** if the behavioural check proves
-    impractical, says why in the Done entry. Its exemption list (POSTs
-    that write nothing) must show each route writes nothing, not just
-    assert it. **If either list ends up empty, say so in the Done
-    entry:** an empty list is a stronger claim than a short one.
-- Then one audit row per unaudited route above: before and after
-  values, `via`, and for evidence the title, artifact type and
-  objectives linked, never the bytes or a URL. Each gets a test that
-  fails without its row.
-- `org_product.activate` says whether it was a reactivation, and the
-  baseline version pinned.
-- Not in this slice: an actor on `control_state_history` (the next
-  entry).
-
 ### No test calls logout or reset-MFA
 
 **Found 2026-10-20 by the audit check's companion.** Two
@@ -13387,143 +18495,6 @@ not the only one.
   audit row keeps the statement. Test a reactivated tool: it shows no
   replacement.
 - Still never inferred, and still never credits the replacement.
-
-### V.1. Links and ghost buttons pass AA contrast (`--primary`) ✅ DONE (2026-10-25)
-
-**Built in the Done entry "V.1: `--primary` has headroom, its hover derived from it".**
-`--primary` is `#0a58ca` (6.11 on `--bg`, 5.81 on the refusal panel) and
-`--primary-hover` is `#0846a2`. The four smaller items rode along. The
-browser's focus ring against a primary button was found at 2.96:1 and
-fixed with an offset. The planning text below is kept as written.
-
-**Found in V (2026-10-20), measured.** `--primary` (`#0d6efd`) is
-**4.27:1** on the app's `--bg` (`#f8f9fa`), under AA's 4.5:1. That covers
-every ghost button and text link on the page background, among them *←
-All lists*, *Adopt templates*, the Lists index's list titles, *Edit*,
-*Generate Assessor Bundle* and *Add tag*. On the refusal panel's
-`#fff3cd` (*Keep it*) it is 4.06:1.
-
-**The before, so the after can be checked** (WCAG 2.x, `#0d6efd`):
-
-| Foreground on background | Where | Before |
-|---|---|---|
-| `#0d6efd` on `#f8f9fa` (`--bg`) | ghost buttons and links on the page | 4.27 |
-| `#0d6efd` on `#fff3cd` | *Keep it* on the refusal panel | 4.06 |
-| `#0d6efd` on `#ffffff` | links and ghost buttons in cards and drawers | 4.50 |
-| `#ffffff` on `#0d6efd` | primary buttons | 4.50 |
-| `#ffffff` on `#0b5ed7` (`--primary-hover`) | primary buttons, hovered | 5.84 |
-
-**Aim for margin, not 4.5:1.** Two of those sit at exactly 4.50:1. That
-passes on paper and fails on screen. The ratio assumes solid fills, but
-antialiased text draws its edge pixels at values between the text and
-the background. So the contrast a reader actually gets across a glyph is
-lower than the computed number, and most so for small and thin type,
-which ghost buttons are.
-- V landed at 5.78:1 on `--bg`, not 4.51, for this reason.
-- V.1 should land with similar headroom on `--bg` and on white, and keep
-  white-on-primary well clear of 4.5 too.
-- **Do not "fix" a later reading back down to 4.51.** The margin is the
-  point.
-
-**Trap: rest and hover move together (Jarrod, 2026-10-20).** Today the
-hover fill `--primary-hover` (`#0b5ed7`, white 5.84:1) is darker than the
-resting `--primary` (4.50:1). That gap is what makes hover read as a
-state change.
-
-Darken the resting token toward ~5.8 and leave `#0b5ed7` alone, and hover
-becomes the same as rest, or lighter. Hover then stops reading as a
-change of state, or reads backwards. For example, a resting `#0a58ca`
-(white 6.44:1, 6.11:1 on `--bg`) would sit *darker* than the untouched
-hover at 5.84.
-
-So:
-- **Pick the new resting value first.**
-- **Derive the hover from it:** darker by a step a person can see. For
-  scale, `#094db1` is white 7.75:1 against `#0a58ca`'s 6.44.
-- Never tune the two independently.
-
-Put both in the before/after table, rest and hover side by side. This
-looks fine in a contrast table and wrong on screen, so check it on the
-bench by hovering, not only by computing.
-
-**Why it comes before the backlog.** A link or a button is what a person
-is looking for. Secondary text, which is what V fixed, is what they read
-past. Failing contrast on the thing you hunt for is the worse defect.
-
-**The slice has V's shape:**
-- Change the token, not its uses.
-- Then measure every background a `--primary` foreground sits on. That
-  includes white, `--bg`, the tool card's `#f0f6ff`, the notice panels,
-  and hovered rows.
-- Measure the white text on `--primary` and `--primary-hover` fills too:
-  the primary buttons, since darkening the blue raises those.
-- State each ratio as a number, before and after, against the table above.
-
-The bench walk from V is in the Done entry "The visual batch: V, L.9 and
-U", and can be rerun as it stands. Frontend only.
-
-**Also in the found list, to fold in or leave by name:**
-- `#198754` and `#dc3545` on the tool card, 4.17;
-- the *Inactive* badge, 4.34;
-- the textarea placeholder, 4.37.
-
-### `/health` reports one build for a deployment that can be split -- found deploying V.1 ✅ DONE (2026-10-26)
-
-**Built in the Done entry "`/health` reports a commit per component, and `ok` only when
-they agree".** The worker part used its connection name in `pg_stat_activity`,
-not a `job_run` column, so it needed no migration. The sizing below is kept as
-written.
-
-**Found 2026-10-26** (V.1's Done entry, "What `/health` said during the
-split"). `/health`'s `build` is `WINGRC_BUILD_SHA` as baked into the
-backend image. Nothing reports the nginx image's commit, though its
-revision label holds it, so a split deploy reads as one build. The
-split happened because nginx was deployed by hand, outside
-`deploy/deploy.sh`, which builds all three at one SHA.
-
-**This is `/health`'s second time in this family.** It first returned a
-static dict, reporting healthy without checking anything, through an
-`alembic upgrade head` that rolled back and left an empty database (its
-docstring keeps the incident). Now it names one build for a deployment
-of three images that can each be built at a different commit. Both are
-a screen stating a result it never computed (the fourth product
-invariant).
-
-**The fix: a commit per component, not a gate.** Gating `deploy.sh` on
-both commits only stops a deploy from declaring success during a split.
-`/health` would still misreport afterwards, which is when someone reads
-it. A single `build` field cannot describe a deployment that can be
-split, so `/health` stops having one:
-- `components: {backend, nginx, worker}`, each that image's own commit.
-- `build` is that commit only when all three agree. Otherwise it is
-  `null`, with `split: true`. A split is reported, not marked unhealthy:
-  a 503 would fail the container's own healthcheck over something a
-  restart cannot fix.
-- `deploy.sh` waits for all three to equal the target commit.
-
-**Sized, not built.** `nginx` and `backend` are about ten lines:
-- The nginx image sets `ENV WINGRC_BUILD_SHA` from the arg it already
-  takes. `nginx.conf` moves to the image's `templates/` directory, so
-  it is substituted at start, and adds
-  `proxy_set_header X-WinGRC-Nginx-Build ${WINGRC_BUILD_SHA}` on
-  `/api/`.
-- `/health` reports that header as `components.nginx`, or `not via
-  nginx` when it is absent (a direct call to `backend:8000`, as
-  `deploy.sh` makes). So `deploy.sh`'s check moves to `https://localhost/api/health`.
-- `proxy_set_header` replaces any value a client sends, so the header
-  cannot be spoofed through nginx. It is a report, not an
-  authorisation.
-
-`worker` is the larger part. It serves nothing and has no
-healthcheck, so nothing can ask it. It would record its build on each
-`job_run` row it writes (a column, so a migration, about twenty lines
-with the test), and `/health` would report the last run's build and its
-time. A stopped worker would then show a stale commit with an old
-timestamp. That is honest, and better than the absence today.
-
-**Not the fix:** making compose refuse an unset `WINGRC_BUILD_SHA`
-(`${WINGRC_BUILD_SHA:?}`). Compose interpolates the whole file for
-every command, so `docker compose ps` and `logs` would refuse too.
 
 ### The deploy scans are read by nobody -- found deploying V.1
 
@@ -13916,6 +18887,8 @@ finding is fixed here.**
 
 ### The nginx CRITICAL: fixed by moving the base -- 2026-11-30, branch `nginx-base-1.30`
 
+**Open (2026-12-03):** the fix is deployed (2026-12-01). Jarrod's two checks, the site loading and downloads through the storage host, are not recorded as done. The register proposed under "What is left" belongs to "The deploy scans are read by nobody".
+
 **The finding.** CVE-2026-111497 is an out-of-bounds write in the Brotli
 decoder (CVSS 3.1 9.8). It affects Alpine's `brotli-libs` `1.2.0-r0`,
 fixed in `1.2.1-r0`. It became CRITICAL on 2026-10-29 (previous entry),
@@ -14062,803 +19035,9 @@ on screen (the tool card, and `.btn-destructive`) to `#b02a37` and
 literal onto them, and measure each context, including the focus ring
 against the fills.
 
-### L.9. The scope-drawn lists look like the rest of the Lists index ✅ DONE (2026-10-20)
-
-**Built in the Done entry "The visual batch: V, L.9 and U".** The table
-frame and hook are in `components/ListRows.tsx`, its style in one
-`.list-rows` block, and both panels import them.
-
-**Found in L.8 (2026-10-16).** Library › Lists shows the four lists drawn
-from scope (`ListsPanel.tsx`) beside the library lists. L.8 restyled the
-library list page (`.list-rows`: near-black semibold headers, sticky,
-row rules, a side-scroll cue); the four scope-drawn pages still use
-`.contacts-table`'s small grey caps. Two entries on one index now open
-two different-looking pages, which reads as a bug rather than as two
-screens.
-
-**The slice, narrowly:** those four pages only -- not the other 16
-`.contacts-table` users, and no shared component yet. Give
-`ListsPanel`'s table the same treatment as `.list-rows` (the header, the
-rules, the sticky header inside its own scroll box, the side-scroll cue
-from `useSideScroll`), reusing L.8's CSS and hook rather than copying
-them: move both somewhere both panels import, so there is one
-definition. Keep what is particular to these lists: the "projected from
-the live scope graph" line, the excluded-entities note, the empty
-explanation, and the `[PLACEHOLDER - reason]` legend. The first row
-visible at 1366×768, and contrast measured as in L.8. Frontend only; if
-it needs an API change, stop.
-
-### The auth state cookies were signed with a public key: an account takeover with no factor at all -- fixed and deployed 2026-11-17 (#106)
-
-**Found 2026-11-17, while reading `config.py` for the compose-hardening
-slice.** The most serious defect found in this product so far. It was in
-no entry: the compose entry below listed three defaults, and this is a
-fourth, with the worst consequence.
-
-**The defect.** `config.auth_flow_secret` is the HMAC key for the three
-signed state cookies, and it defaulted to the literal
-`dev-auth-flow-secret-change-in-production`, in this public repo.
-`docker-compose.yml` never passed `WINGRC_AUTH_FLOW_SECRET`, so no `.env`
-could change it. Every compose deployment, live included, signed those
-cookies with a key anyone could read. With the key, a cookie can be made
-that `verify_state_cookie` accepts as the server's own. Read from the
-code on 2026-11-17, at `cf93ced`, cookie by cookie:
-
-**`wingrc_mfa_pending`: a complete bypass, not a defeat of one factor.**
-- **What it carries:** `user_id`, `org_id`, `phase` (`enroll` or
-  `verify`) and `exp`. The server issues it after a password check
-  (`/auth/login`) or an invite or reset redemption (`/auth/set-password`),
-  and chooses `phase` from `user.mfa_enrolled`.
-- **Forged, the attacker chooses all of it,** `phase` included. That is
-  where Jarrod's first reading fell short. He read the cookie as "a
-  password check succeeded for this user", which leaves the user's TOTP
-  in the way. That is right for `phase = verify`, and only for it:
-  - **`phase = verify`, then `/auth/mfa/verify`:** checks the user is
-    active and that the code matches *the user's* TOTP secret or an
-    unused backup code. So it skips the password, the login rate limit
-    and the lockout, but the second factor still stands. A first-factor
-    defeat.
-  - **`phase = enroll`, then `/auth/mfa/enroll`:** checks nothing about
-    the user except that the row exists. Not `mfa_enrolled`, not
-    `is_active`, not `requires_admin_reset`, not `locked_until`. It makes
-    a fresh TOTP secret, returns it to the caller, and sets a
-    `wingrc_mfa_setup` cookie that the server itself signs.
-  - **Then `/auth/mfa/enroll/confirm`:** checks the code against that
-    secret, which the caller now holds. It then writes it over the user's
-    `totp_secret`, sets `mfa_enrolled` and **`is_active = True`**, adds
-    ten backup codes, and issues a session.
-- **So one forged cookie with `phase = enroll` gave a session as any
-  user, with no password and no second factor.** It also:
-  - replaced the victim's authenticator, so their own codes stopped
-    working; their old unused backup codes still did, because nothing
-    deletes them;
-  - reactivated a deactivated account;
-  - passed an account locked out or flagged for an administrator reset.
-- **What the attacker needed:** the target's user id and an org id under
-  which the user row is visible to the lookup (their home org; the cookie
-  sets it as the RLS context). Both are random UUIDs, so they cannot be
-  guessed. Where an authenticated user can read another user's id was not
-  enumerated, so the likely attacker is anyone who has held one:
-  - an insider with any role, which makes this a privilege escalation to
-    `msp_admin`;
-  - a former user, who knows their own id;
-  - anyone who saw ids in a URL, an export or a log.
-
-**`wingrc_mfa_setup`: nothing beyond the above.** It carries `user_id`,
-`org_id` and the `totp_secret` being enrolled. Confirm requires a valid
-pending cookie with `phase = enroll` and the same `user_id`, and the
-server issues a setup cookie to anyone who holds that pending cookie.
-Forging the setup cookie only lets the attacker choose the secret instead
-of being given one. Without a forged pending cookie, a forged setup
-cookie is refused by the `user_id` match. **The enrolment danger came
-from forging the pending cookie, not this one.**
-
-**`wingrc_auth_flow`: unreachable on live, and weak even where SSO is
-configured.**
-- **Unreachable on live:** SSO is not configured there (checked
-  2026-11-17). `/auth/callback` verifies the cookie first, so a forged
-  one would pass, and then answers 501 (`_get_msal_app`) before any
-  exchange. Nothing follows from it.
-- **Weak where configured:** the cookie carries MSAL's flow state
-  (`state`, `nonce`, PKCE `code_verifier`, `redirect_uri`). Forged, the
-  attacker controls those values, but the identity still comes from an
-  `id_token` Entra issues for a code Entra issued, exchanged with the
-  deployment's client secret. Signing in as a user still needs that
-  user's Entra sign-in; forgery buys at most tampering with the
-  attacker's own flow. Reasoned from the code and MSAL's contract, not
-  tested against a tenant.
-
-**Was it used on live? Two answers, by path.**
-- **The enrol path: accounted for, two rows attributed rather than
-  proven** (2026-11-17, with Jarrod). A takeover by that path leaves a
-  trace: confirm always writes `auth.mfa.enrolled`.
-  - Live has 7, all between 2026-07-15 and 2026-09-04, none since.
-  - Each was the user's first: no earlier `auth.mfa.enrolled`, and no
-    earlier MFA login for the same user. A takeover of an enrolled
-    account would show one.
-  - The three deactivated users have no login or enrolment after
-    deactivation, and are inactive today.
-  - A forged *first* enrolment would look like a real one, so the seven
-    were taken one by one to Jarrod:
-    - **#1, 07-15:** Jarrod's own account.
-    - **#2 to #5, 07-31 to 08-05:** each invited from Jarrod's account
-      (the `user.invite` row's actor) a minute or two before it enrolled.
-      Jarrod's testing; three were later deactivated and anonymised.
-    - **#6 and #7, 09-04:** no user row, and no invite, deletion or
-      anonymisation row. Each was created and removed outside any audited
-      path, the shape of the 2026-09-07 script ("A concrete case from
-      before the rules"). #6 had one failed password sign-in 72 seconds
-      before enrolling; #7 left nothing else. Jarrod: test accounts made by
-      him or by Claude while verifying. **Attributed, not proven,** since
-      neither the September transcripts nor anything in git that day
-      says. No row remains, so there was no account to re-enrol.
-    - Jarrod offered to remove the traces of the deleted users. Declined:
-      an audit row is the record of what happened, and erasing one is
-      what the 2026-09-07 script did wrong.
-- **The verify path: no evidence either way.**
-  - **The audit log can't tell it apart.** A forged `verify` cookie plus
-    the user's own TOTP writes the same `auth.login` row (`mfa: totp`)
-    as a real sign-in. A successful password check writes no audit row,
-    so "an MFA step not preceded by a password check" leaves nothing to
-    find. Live has 152 `auth.login` rows, every one `mfa: totp`, and none
-    can be told apart.
-  - **nginx and the backend can't answer either.** Both log only to the
-    container's stdout, and every deploy recreates the containers. On
-    2026-11-17 both logs began at 14:36 UTC, that day's deploy.
-  - **The sessions table has no source address.**
-  - **What bounds this path is its precondition:** the user's TOTP or
-    backup code.
-- Read 2026-11-17 by Claude, counts and dates only.
-
-**The mitigation, beside the exposure, not instead of it.** Live is
-LAN-only: `dev.wingrc.us` resolves through hosts files, and there is no
-public route to it. Reaching the endpoints at all needed a foothold on
-that LAN. That is why the evidence above is plausible rather than
-reassuring by default: the population that could have tried is small. It
-is no defence for any other deployment, because a deployment that follows
-`docs/deployment.md` serves the same endpoints on a public hostname.
-
-**The fix (#106, deployed 2026-11-17 at `8f67ee6`).**
-- **No default:** `auth_flow_secret` has none, and compose requires
-  `WINGRC_AUTH_FLOW_SECRET` (`:?`).
-- **A weak key is refused:** `auth.auth_flow_secret()` refuses one that is
-  missing, under 32 characters, or the old literal. Signing raises, and
-  verifying accepts nothing.
-- **Live:**
-  - **The key:** 64 characters, appended to `.env` with `>>` without
-    being printed. The file stayed `claude:wladmin 640`.
-  - **The forged cookie, before and after.** On the bench, main's image
-    let it pass verification (404, stopped only by the random user id),
-    and the fix refuses it (400). On live after the deploy, the running
-    backend refused it (400).
-- **Tests:** `tests/test_auth_flow_secret.py`, two mutations seen red.
-
-**Enrolment stopped trusting the cookie for everything (#108, the
-compose-hardening slice, 2026-11-17).** Checking only that the user row
-existed is what turned a forged cookie into a full bypass rather than a
-nuisance. The cookie can no longer be forged; enrolment refuses anyway,
-so a defect in how one is issued cannot reach as far again.
-`routers/auth.py:enrollment_refusal`, at `/auth/mfa/enroll` and again at
-`/auth/mfa/enroll/confirm` (the account can change between the two),
-refuses an account that is:
-- already enrolled: a replacement goes through the authenticated
-  re-enrolment, which asks for a step-up;
-- removed (`deleted_at`);
-- flagged for an administrator reset;
-- locked out.
-
-`tests/test_mfa_enroll_refusals.py` writes each case out, at both calls,
-and checks a refused confirm leaves the secret, the flag and `is_active`
-as they were. Mutations seen red on the bench:
-- the enrolled check dropped (2 failed);
-- the locked check dropped (2);
-- confirm left unchecked (4);
-- inactive accounts refused as well, which broke invitees and MFA resets
-  (10).
-
-The removed and reset-flag checks were not mutated one by one.
-
-**Still not refused: an inactive account, because nothing tells a
-deactivated one from one waiting to enrol.** Invitees, and accounts whose
-MFA an administrator reset (`user.mfa_reset` sets `is_active = False`
-until re-enrolment), are inactive until they enrol, and refusing them
-would break both. The user row has no deactivation marker beyond
-`deleted_at`. The gap is narrow, and it reaches the real sign-in too:
-- `/auth/login` does not check `is_active`;
-- so an account deactivated after setting its password and before
-  enrolling can sign in, enrol, and be reactivated by confirm;
-- an enrolled deactivated account cannot, because `/auth/mfa/verify`
-  refuses an inactive user.
-
-Closing it takes a marker set by deactivation and cleared by
-reactivation (a `deactivated_at` column), checked at `/auth/login` and at
-enrolment. That is a migration, so it was not built in #108. The
-2026-11-17 brief made it its own slice, next and before production ("A deactivated
-account that never enrolled can sign in and reactivate itself"). Closed 2026-11-20:
-see "A deactivated user could sign back in".
-
-### The compose file ships default credentials: one let anyone take over an account, one makes credential encryption decorative -- a product defect, first; fixed 2026-11-17 (#108), live 2026-11-18
-
-**Found 2026-10-23, with three defaults; a fourth found 2026-11-17.**
-Four defaults, in order of consequence:
-- **The state-cookie key let someone in.** It is first.
-- **MinIO's root credential reads, writes and deletes every tenant's
-  evidence from the LAN.** nginx proxies the storage host to MinIO's
-  whole API. Second since 2026-11-17, when that was read from
-  `nginx.conf`; until then this bullet grouped MinIO with Postgres
-  (the correction under item 2, below).
-- **The Fernet key leaves the deployment.** It decrypts data in every
-  database copy.
-- **The Postgres owner's default** needs a shell on the host or the
-  compose network: the database port is not published, and nginx
-  proxies nothing to it.
-
-**0. The state-cookie HMAC key: a sign-in with no factor at all.** Its
-own entry, above ("The auth state cookies were signed with a public
-key"), fixed and deployed 2026-11-17 (#106). It was the same defect as
-the rest of this entry: a default in this public repo that compose gave
-no way to override (here, by never passing the variable). Nobody listed
-it on 2026-10-23, because the search then was for credentials in
-`docker-compose.yml`, and this one was in `config.py`, absent from the
-compose file altogether. **A secret with a Python-level default is the
-same defect as a compose literal.** The slice that executes this entry
-also checks `config.py` for others.
-
-**1. The default Fernet key: integration-credential encryption is
-decorative.** `docker-compose.yml` sets
-`WINGRC_CREDENTIAL_ENCRYPTION_KEYS: ${WINGRC_CREDENTIAL_ENCRYPTION_KEYS:-dev:DFKu…}`,
-a key committed to a public repo. A deployment that does not set its own
-encrypts every integration credential an operator enters (Liongard, the
-AI provider, SMTP) under a key anyone can read. Whoever holds a copy of
-the database can then decrypt all of them. Database copies move
-routinely: backups, `pg_dump`s, restore tests, cloud storage. The
-owner's default stays inside the compose network; this one leaves with
-every backup. (This sentence said MinIO's stayed inside too. It did not;
-see the correction under item 2.)
-
-`docs/deployment.md` does not mention the key at all. Only a
-commented-out line in `.env.example` does. So an operator who follows
-the guide never sets it, and gets encryption that is decorative. That
-defeats a constraint D.1 set when it chose encryption at rest: a
-deploy-time key held by the MSP, so this is "the MSP holding its own
-credential, not WinGRC-the-vendor holding a customer's" (`ROADMAP.md`
-item D). A key committed to the product's own repo is a vendor key, and
-every deployment that does not override it shares it.
-
-This is part of the finding. Until 2026-10-23 the constraint behind
-D.1 existed only in conversation. It is now recorded in D.1 in Jarrod's
-words: "I never want this product to be at risk for shipping with any
-Winsorlabs keys to any products." Nothing could test against an unwritten
-rule. It was broken in the same commit as the guard meant to uphold it.
-
-**A guard that is correct, deliberate and unreachable, and it shipped
-that way.** `crypto.py` refuses to store or read a credential when the
-variable is unset ("fails closed", per the comment beside the default
-and D.1's design). Compose guarantees the variable is never unset, so
-the refusal cannot fire. A guard whose precondition is always satisfied
-upstream is not a guard.
-
-It belongs with the static `/health`, the silently-skipping
-`integration` job, the self-matching process check and the rest of W's
-list: a signal that reports fine because it checks nothing. But it
-failed differently from each of them, and the difference changes what
-review has to do:
-- **The `integration` job drifted.** It worked when written: on
-  2026-06-30 `conftest.py` read `WINGRC_DATABASE_URL`, which the job
-  set. A later change made `conftest.py` read only
-  `WINGRC_TEST_DATABASE_URL`, and the job silently stopped being able to
-  fail. Something upstream changed after the check was right.
-- **`/health` and the process grep were wrong in themselves.** `/health`
-  returned a static dict from the first scaffold. The grep matched its
-  own invocation. Either could be caught by reading the check alone.
-- **This guard is neither.** The default and the guard arrived together
-  in `c4f999e50b8`, each defensible read on its own. The guard is
-  correct code. The default is an ordinary dev convenience. Neither was
-  ever wrong alone, and the guard was never reachable through compose.
-
-So checking a guard in isolation cannot catch this, and neither can
-re-checking it after later changes, since nothing later changed. Review
-has to ask what supplies the guard's precondition, and whether anything
-always supplies it. For a fail-closed check on an unset variable, look
-at every place that sets the variable, a compose default included.
-Live is not exposed: its
-backend's only key is `prod-wl-util-1-2026-09-11`, and the dev key is
-absent (checked 2026-10-23 by label and substring,
-without printing either; W's Fernet row).
-
-**2. MinIO: the deployment guide instructs an override compose
-prevents.** `docs/deployment.md` §1 tells the operator to "Set real
-values for `WINGRC_STORAGE_ACCESS_KEY` / `WINGRC_STORAGE_SECRET_KEY`
-(don't ship with the `wingrc` / `wingrc-dev-secret` defaults)".
-`docker-compose.yml` writes both as literals in the shared environment
-block, and MinIO's `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` the same way.
-A literal is not `${…}`-interpolated, so nothing in `.env` reaches it.
-An operator who follows the guide sets the values, sees no error, and
-runs on the public defaults. A default credential is a weak setting.
-This is worse: a false claim about the product's security posture, in
-the guide a customer reads first, which ignores the operator who did the
-right thing without saying so.
-
-**Correction, 2026-11-17: MinIO's default was reachable from the LAN,
-and the October assessment never read the nginx config.** On 2026-10-23
-this entry said MinIO's and the owner's defaults "stay inside the
-compose network", and the opening bullets written 2026-11-17 (#107)
-still put MinIO with Postgres, behind network access to the deployment.
-Both were wrong, in the direction that made MinIO look less urgent than
-it was. Since 2026-09-08 (`e8484dd`), `deploy/nginx/nginx.conf` has
-proxied `location /` on `storage.dev.wingrc.us` to `minio:9000`. That
-is the whole S3 API, and MinIO's admin API on the same port, not only
-the presigned GETs the host exists for (logos and vendor documents;
-evidence streams through the backend). nginx publishes 443 on the host
-and picks a server block by the Host header, so any LAN client that can
-reach the host's address can send that name and talk to MinIO. With
-`wingrc`/`wingrc-dev-secret`, published in this repo, it can read,
-write and delete every tenant's evidence (one bucket, keyed by org) and
-administer MinIO itself. The assessment was made from the compose file,
-without reading the config that decides what leaves the compose
-network. The 2026-11-17 brief found it, by reading that config. It moved MinIO's
-rotation ahead of the tooling that would have let `deploy.sh` do it
-(the migration, below).
-- **Was it used? No evidence either way, for objects.** MinIO keeps no
-  access log here, and nginx's goes back only to the last deploy ("Live
-  cannot say who signed in from where").
-- **One trace can be read, and it is the only evidence there is.**
-  Changing a password stops new use of it. It does not undo what was done
-  with it. Root can add IAM users, service accounts and a bucket policy
-  for anonymous readers, and each keeps working under its own name after
-  the rotation. That is easy to miss, because the rotation feels like the
-  fix. So the general rule is in `docs/deployment.md`, "Moving off a
-  default credential": check what was created with the old credential.
-  Read on live 2026-11-17, before the change:
-  - **MinIO's IAM store** (`.minio.sys/config/iam`, read from the volume
-    read-only) holds only its format file: no users, no service accounts,
-    no STS credentials;
-  - **anonymous requests are refused:** a bucket listing, the bucket
-    root, and a GET and HEAD of a real object, all 403;
-  - **Postgres** has only `wingrc` and `wingrc_app`.
-
-  MinIO keeps no access log here, so this read is all there is. A clean
-  read means "no foothold visible today", not "never used". The migration
-  read it again just before the change, on 2026-11-18, with the same
-  result (the live migration, below).
-- **The bound:** live is LAN-only (the state-cookie entry).
-
-**The storage host carries reads only (2026-11-17, #108, the brief's
-instruction).** `limit_except GET` on its one location; GET also admits
-HEAD.
-- **Checked first:** nothing writes through it. Every upload, delete,
-  snapshot and restore goes to `http://minio:9000` inside the compose
-  network (`storage.py`'s `_s3`). The public client signs `get_object`
-  URLs and nothing else. Signing makes no request. The host's legitimate
-  traffic is logos and vendor documents, both GETs. Live's nginx log
-  since the last deploy agrees, but it is a few hours old, so the code is
-  the evidence.
-- **Why it outlasts the password:** a password protects until it leaks.
-  With the restriction, a leaked credential still cannot overwrite or
-  delete a piece of evidence through that host, or administer MinIO
-  (admin writes are PUT, POST and DELETE). Evidence is the asset a
-  restore cannot fully replace, because the only copy of a deleted object
-  is a snapshot older than the deletion.
-- **What it does not stop:** signed reads. A leaked credential can still
-  read evidence through the host, and only the password change stops
-  that. A limit by path (the bucket only, no `/minio/` admin reads) was
-  considered and not taken. The bucket's name is a setting, which would
-  couple nginx to it, and the reads it would close are the ones the
-  password already guards. The brief agreed (2026-11-18): once the
-  methods are closed, tying nginx to the bucket name buys little.
-- **Shipped with the rotation:** `deploy.sh` brings the new nginx up
-  before the MinIO hand step. So the window where the host is both open
-  to writes and on a published credential closes in one session.
-- **Seen working on the bench**, with the branch's nginx in front of
-  MinIO and requests signed with the root pair, as a leaked credential
-  would be:
-  - GET 200, with the body intact;
-  - HEAD 200;
-  - PUT, DELETE and POST each 403 from nginx;
-  - the object's sha256 unchanged.
-
-  With `limit_except` removed, the same signed PUT overwrote the object
-  and the DELETE removed it.
-- **Held by** `tests/test_nginx_storage_methods.py`: every proxied
-  location on the storage host refuses everything but GET. Widened to
-  `GET POST PUT DELETE`, it fails.
-
-**3. The database owner.** `POSTGRES_PASSWORD: wingrc` is also a
-literal. That role owns every table and bypasses RLS. The repo is
-public, so every deployment inherits a known credential for its most
-privileged role, and a default password in a compose file is the first
-thing an assessor greps for. Nothing in the guide claims otherwise, so it
-is a weak setting rather than a false statement. It is still a product
-defect, not a deployment one: wl-util-1 has it because the product gave
-it. W's credentials rows depend on this item and come after it.
-
-**The same class, in the same file:**
-- `WINGRC_DATABASE_URL`'s fallback and `WINGRC_TEST_DATABASE_URL` embed
-  `wingrc:wingrc`;
-- `.env.example` line 2 is an owner URL at `localhost`. Copied into
-  live's `.env`, it became the stale line that broke the cutover's
-  rollback (the correction under that Done entry).
-
-The cutover entry's own sentence applies here: "there is no shippable
-default for a credential". The `wingrc_app` URL followed it; nothing
-else did.
-
-**The fix.**
-1. **Compose refuses to start without each credential, and names it.**
-   `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, `MINIO_ROOT_USER`/
-   `MINIO_ROOT_PASSWORD`, `WINGRC_STORAGE_ACCESS_KEY`/
-   `WINGRC_STORAGE_SECRET_KEY` and `POSTGRES_PASSWORD` each become
-   `${NAME:?NAME is required -- set it in .env, see docs/deployment.md}`.
-   They get no default, and none is a literal. The database URLs are built
-   from the same variables, so `wingrc:wingrc` leaves the
-   `WINGRC_DATABASE_URL` fallback and `WINGRC_TEST_DATABASE_URL` too.
-   With no default, `crypto.py`'s refusal is reachable again. It stays as
-   the second line, for a deployment that does not use compose. CI's jobs
-   use their own service containers, not compose, so they are unaffected.
-   The bench procedure (`docs/bench-stack-verification.md`) uses compose
-   and gains a step to generate its values.
-2. **`docs/deployment.md` §1 stops instructing something the code
-   prevents.** It says these values are required, not suggested. It names
-   each one, says how to generate it (the Fernet key included, which the
-   guide has never mentioned), and says that compose will not start
-   without them. It also specifies `.env` as mode 600 or 640 (live's was
-   664; W's `wingrc_app` row).
-3. **The procedure for an existing deployment to move off a default.**
-   `POSTGRES_PASSWORD` and `MINIO_ROOT_*` are read only when the volume is
-   initialised, so changing them does nothing to a running service. The
-   owner's procedure, written once and run on wl-util-1 (the decision
-   recorded in W: changed here, not as a separate exercise):
-   1. `ALTER ROLE wingrc PASSWORD` through psql's stdin;
-   2. update `POSTGRES_PASSWORD` and `WINGRC_MIGRATION_DATABASE_URL` in
-      `.env`;
-   3. `docker compose up -d backend worker`, since a restart does not
-      reread `.env`;
-   4. `alembic upgrade head` on boot is the proof the owner URL works.
-
-   MinIO's root credential and storage keys have their own procedure,
-   which needs reading before it is written. A deployment that ran on the
-   dev Fernet key rotates onto its own with `wingrc rotate-credential-keys`,
-   which already exists. It treats every credential entered under the dev
-   key as exposed in any database copy made since, and reissues it at the
-   provider. wl-util-1 never ran on it.
-4. **`.env.example` tidied.** Empty values for every required variable,
-   with a comment on how to generate each. Line 2's owner URL at
-   `localhost`, which became live's duplicate and broke the cutover's
-   rollback, is removed.
-
-**Verification: a deployment missing each value refuses to start and
-names it.** On a bench stack, run `docker compose up` once per required
-variable with that one unset, and record the error naming it. Start with
-`WINGRC_CREDENTIAL_ENCRYPTION_KEYS`. Starting cleanly with everything set
-proves nothing, because that was already true before the fix.
-
-**Considered and declined (2026-10-23), so they are not re-proposed:**
-- **A security advisory, `SECURITY.md`, a security contact.** Declined.
-  Nobody has ever deployed WinGRC except Jarrod on wl-util-1, so there is
-  no one to notify. GitHub's public data agreed: 0 stars, forks and
-  watchers, no releases, no published image, every issue, PR and commit
-  from `winsorlabs`. And Jarrod does not want an inbox. A general contact
-  channel is a future item ("A contact channel for bugs and feature
-  requests").
-- **GitHub's private vulnerability reporting: turned on 2026-10-24.** The
-  "no inbox" decision above does not cover this, and should not be read
-  as if it did. With reporting off there is still a channel. GitHub
-  tells a reporter with no private route to open an issue asking for a
-  security contact, so the vulnerability surfaces in public first. The
-  real choice is a private draft or a public disclosure, not a channel
-  or none. On, it publishes no address. It is a form under the Security
-  tab, a report becomes a draft advisory visible only to the reporter
-  and admins, and the reporter needs a GitHub account. With no
-  notifications configured it is a page to check when needed, not an
-  inbox. Enabled through the API with the repo's admin
-  credential: `PUT …/private-vulnerability-reporting` returned 204, and
-  an unauthenticated `GET` then read `enabled: true`.
-  **Known property: nobody is watching this channel.** Notifications are
-  off by Jarrod's choice. The admin account does not watch the repo
-  (`GET …/subscription` returns 404), so a report raises nothing. It sits
-  as a draft advisory until someone opens the Security tab. That is
-  acceptable at zero deployments, and it is written here so a report
-  found sitting there later is not a surprise. When anyone else deploys
-  WinGRC, revisit it alongside the future item "A contact channel for
-  bugs and feature requests".
-- **An in-product `msp_admin` banner when a stored credential's
-  `credential_key_version` is `dev`.** Declined. Once compose refuses to
-  start without a key, a deployment can barely reach that state, so the
-  banner would have almost nothing left to warn about.
-
-**Open:**
-- `chown wladmin .env` on live -- Jarrod, as `wladmin`. That is a line of
-  permission, not of capability: `claude` could do it through docker
-  and should not ("What `claude` can do on wl-util-1", at the top of this
-  file).
-
-**Editing live config: check the file afterwards.** Removing the stale
-`.env` line on 2026-10-23 used `sed -i` as `claude`. `sed -i` writes a
-new file and renames it over the old one, so a file you do not own
-becomes yours, silently, while the mode is copied. Live's `.env` is now
-`claude:wladmin`. After any in-place edit of live config, `stat` it and
-compare owner and mode with what was there before. The prior owner was
-not recorded, which is how this went unseen.
-
-**Built 2026-11-17 (#108).** The fix above, as written, with a fifth
-literal added to step 1, and what verifying it found.
-
-**The fifth: `WINGRC_ENVIRONMENT`, a literal that left every cookie without
-Secure** (found 2026-11-17, not in any entry before).
-- **The defect:** compose wrote `WINGRC_ENVIRONMENT: development`, a
-  literal no `.env` could reach. `.env.example` and the guide's step 1 both
-  told the operator to set `production`. **Live's own `.env` did: it has
-  said `WINGRC_ENVIRONMENT=production` all along** (read 2026-11-17), and
-  compose ignored it. That makes it the same defect as the MinIO keys:
-  configuration the guide expects, hard-coded where configuration cannot
-  reach, overriding the operator who did the right thing without a word.
-- **The consequence:** `auth.py` puts Secure on a cookie only under
-  `production`, so live has issued the session cookie and the three
-  sign-in state cookies without Secure, from the start.
-- **What else `environment` gates,** read before requiring it: nothing but
-  those four cookie helpers and `wingrc reset-dev`'s guard, which already
-  refused anything but `development`. So requiring it widened nothing.
-- **The exposure, bounded from the code.** The brief's bound was that a
-  browser attaches the cookie to `http://dev.wingrc.us` before the
-  redirect arrives. Narrower in fact:
-  - the session cookie's path is `/api` and the state cookies' is
-    `/api/auth`, so a browser attaches them only to a request under
-    `/api`;
-  - typing the hostname, or opening any page of the app, sends none, and
-    the app's own API calls go over HTTPS from the HTTPS page;
-  - it crossed in plain text only on a plain-HTTP request under `/api`,
-    for example a link or bookmark to `http://dev.wingrc.us/api/…`, which
-    `SameSite=Lax` allows as a top-level navigation. nginx's 301 came
-    after the cookie had crossed;
-  - and live is LAN-only.
-
-  Real, bounded, not an emergency.
-- **Two of the brief's own errors, recorded at its request
-  (2026-11-17):**
-  - **Its cookie bound was overstated.** It said typing the hostname
-    over HTTP would send the cookie. The cookies are scoped to `/api`, so
-    it would not, and the narrower bound above stands.
-  - **"Merged #107" meant "approved, pending Jarrod".** Its notes had
-    said "Merged #103", "Merged #107" and so on for PRs it approved. It
-    merges nothing; Jarrod does. That is why this slice found #107 still
-    open against the note, and carried it. Read any past "merged" in a
-    brief that way.
-- **The fix:** compose requires it with no default. `config.py` accepts
-  only `development` or `production` and refuses anything else at
-  startup, so a typo such as `Production` cannot quietly mean "not
-  production". Live needs no edit for this one: its `.env` already says
-  `production`, and the deploy makes it count.
-- **Tests:** `tests/test_cookie_secure.py` holds Secure present under
-  `production` and absent under `development` on all four helpers, by
-  name. It also checks that nothing outside `auth.py` sets a cookie, so the
-  four are all of them. Mutations seen red: one helper's `secure` forced
-  off; compose's literal brought back.
-- **HSTS** is the belt, its own entry ("HSTS: one day first"). Secure is
-  the fix: it stops the cookie going over HTTP at all, where HSTS stops
-  the request being made. If only one shipped, it would be Secure.
-
-**What was built:**
-1. **Compose refuses without each credential, and names it.**
-   - **Required (`${NAME:?NAME is required -- set it in .env, see
-     docs/deployment.md}`):** `WINGRC_ENVIRONMENT`, `POSTGRES_PASSWORD`,
-     `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `WINGRC_STORAGE_ACCESS_KEY`,
-     `WINGRC_STORAGE_SECRET_KEY` and `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`;
-     `WINGRC_AUTH_FLOW_SECRET` since #106. None has a default or a literal.
-   - **The database URLs** are built from `POSTGRES_PASSWORD`, so
-     `wingrc:wingrc` is gone from the file.
-   - **The test:** `tests/test_compose_required.py`.
-2. **`docs/deployment.md` step 1:**
-   - a table of every required value: what it is, and whether the
-     generator fills it;
-   - `.env` at mode 600 or 640;
-   - how to generate each value, the Fernet key included;
-   - that Postgres and MinIO read theirs only at first start;
-   - the owner's password must be URL-safe.
-3. **"Moving off a default credential",** a new section of the guide: the
-   owner's procedure, as tested, and MinIO's, below.
-4. **`.env.example`:** empty values for every required variable, each
-   explained. Its line-2 owner URL at `localhost`, the one that became
-   live's stale duplicate, is gone.
-
-**Beyond the four:**
-- **`deploy/generate-env.sh`:** fills every empty required secret with a
-  fresh value and prints names only. It never overwrites a value, rewrites
-  the file in place (owner and mode kept), and makes the storage keys
-  equal to MinIO's root pair. Used by a fresh install and by the bench
-  procedure's new step.
-- **`deploy/restore-test.sh`:** read its throwaway owner's password as the
-  literal `wingrc`, and would have broken on the next live run. It now
-  takes `POSTGRES_PASSWORD` from compose, held in the shell and never
-  printed.
-- **Enrolment refusals:** the auth entry above ("Enrolment stopped
-  trusting the cookie for everything").
-- **README's quick start and a CI comment** follow. CI is unaffected: its
-  jobs use their own service containers and never run compose, confirmed
-  by grep and by the green run.
-
-**`config.py`'s secrets with defaults, as a list (2026-11-17).** The
-October search missed the state-cookie key because it read only the
-compose file. Every setting in `config.py`:
-
-| Setting | Default before | Now |
-|---|---|---|
-| `auth_flow_secret` | a public literal | none, refused when weak (#106) |
-| `storage_access_key`, `storage_secret_key` | `wingrc`, `wingrc-dev-secret` | none; `storage.py` refuses an endpoint without both, by name |
-| `database_url` | the owner's URL, with the password `wingrc` | the same URL with no password; an engine is built from it at import, so it keeps a default |
-| `credential_encryption_keys`, `entra_client_secret` | none already | unchanged |
-
-Not secrets, listed so the list is whole:
-- `environment`: now only two values. Its default, `development`, remains
-  for a process started by hand; compose requires it.
-- `entra_redirect_uri`: a `localhost` URL.
-- `cors_origins`: `localhost` and the dev server's LAN address on two ports.
-
-None was changed. Test-only credentials (CI's throwaway database, the
-fallback URL in `conftest.py`) stay: no deployment reaches them.
-
-**Verification (bench, wl-util-1; own projects, no ports).**
-- **Each required value missing, one at a time:** `config` and `up` both
-  exit 1 with `required variable NAME is missing a value: NAME is
-  required -- set it in .env, see docs/deployment.md`, and create no
-  container. All eight were run.
-- **`WINGRC_ENVIRONMENT=Production`:** refused at startup:
-  `Input should be 'development' or 'production'`.
-- **`crypto.py`'s fail-closed refusal, seen firing for the first time.**
-  Through compose it had never been reachable. With the key empty in the
-  branch's backend image:
-  - `encrypt_credential` and `decrypt_credential` each raised
-    `WINGRC_CREDENTIAL_ENCRYPTION_KEYS is not set — refusing to store or
-    read third-party credentials without an encryption key`;
-  - `PUT /integrations/liongard/credential`, every field filled, answered
-    500 with that sentence and wrote no row (0 before, 0 after).
-
-  A guard that has never fired is not yet a guard. This one has now.
-- **The generator, run as the bench procedure writes it:**
-  - it filled seven names, and a second run filled nothing;
-  - the file stayed at 600, with the storage keys equal to the root pair;
-  - values were URL-safe; none was printed.
-- **The full suite:** 2151 passed, 35 skipped; ruff clean.
-- **Secure on a real response:** each of the four helpers, through the
-  backend's own settings: present under `production` and absent under
-  `development`.
-- **The owner's procedure, as written in the guide, over the network:**
-  - before the change, the initial password was accepted and the new one
-    refused;
-  - after it, the reverse;
-  - the recreated backend migrated through the new password, and `/health`
-    read `database: ok`.
-
-  **The first pass of this check could not fail.** It tried each password
-  over `127.0.0.1` inside the database container, which the Postgres image
-  trusts without a password, so both read "accepted". The old password
-  "accepted" after an `ALTER` that exited 0 was the tell. It is the
-  invariant "a check must actually check", met again in a bench script.
-- **MinIO, on live's image (`14cea493d9a3`, `RELEASE.2025-09-07`):**
-  - an object written before the change read back after, with the same
-    sha256;
-  - the old password was refused (`SignatureDoesNotMatch`).
-- **`restore-test.sh`, changed:** passed on a snapshot of a bench stack.
-- **HSTS as served:** both hosts, through the branch's nginx with a
-  throwaway certificate (the HSTS entry).
-- **CI:** green.
-
-**MinIO's procedure, read before written.**
-- **What MinIO says:** keep `MINIO_ROOT_USER` and change only the
-  password, then restart. Access keys made under the root user depend on
-  it staying the same. A third-party guide says the root values only
-  apply at first start; the bench above shows they apply on recreate,
-  on live's image.
-- **What live has:** live's MinIO holds no IAM users or service accounts
-  (`.minio.sys/config/iam` has only its format file), and the backend uses
-  the root pair directly.
-- **The step `deploy.sh` cannot take.** `deploy.sh` recreates only
-  `backend`, `worker` and `nginx` (`--no-deps`). MinIO's password changes
-  only when `minio` is recreated, at the same moment as the backend gets
-  the new secret, or storage fails in between. That is a hand
-  `docker compose up` on live, which the deploy rule forbids, so it was
-  Jarrod's call.
-- **Decided 2026-11-17 (the brief, passed on by Jarrod): the recorded
-  hand step now, and `deploy.sh`'s named-service recreate afterwards.**
-  I had recommended the tooling first. The brief overruled that, because
-  of the LAN reach
-  above: the most urgent item in this slice does not wait behind a
-  tooling improvement. The step is one documented, deliberate act, run
-  with Jarrod present and recorded in the deploy record with its reason.
-  That is not the detached-checkout incidents, which were an undocumented
-  assumption followed at a terminal.
-- **The step:** `docker compose up -d --no-deps --force-recreate minio
-  backend worker nginx`, after the new password is in `.env`. nginx is in
-  it although its config does not change. `proxy_pass http://minio:9000`
-  names a fixed host, which nginx resolves once, when it starts, and a
-  recreated `minio` can come back on another address. My first version of
-  this step left nginx out.
-  - **And the second version left it out in effect.** Without
-    `--force-recreate`, compose recreates a named service only when its
-    configuration changed, and nginx's does not, so nginx would have kept
-    running with the address it resolved at start. Noticed on 2026-11-18
-    just before the step ran, and the step ran with the flag. It adds
-    nothing for the other three, whose environment changes anyway.
-- **Afterwards, its own small slice:** `deploy.sh` gains a way to
-  recreate a named service, so the next rotation needs no hand step.
-
-**Live migration: run 2026-11-18, Jarrod present, after he merged #108
-(`6bb99da`).** Each step's output printed names, counts, statuses and
-digests of object bytes, and no value. The deploy record is
-`~claude/wingrc-deploys/20261118T132651Z-6bb99dac5331/`, with the hand
-step and its reason in `hand-step-minio.md`.
-1. **Snapshot** `20261118T132501Z`: 61 tables, 31 objects; `/health` ok,
-   14 kept.
-2. **`.env`, rewritten in place** (same inode, `claude:wladmin 640`): a new
-   `POSTGRES_PASSWORD`, the same value replacing the password in
-   `WINGRC_MIGRATION_DATABASE_URL`, and MinIO's values as they were, read
-   from the running containers. The storage key pair matched MinIO's root
-   pair, and the owner URL matched the running backend's.
-   `WINGRC_DATABASE_URL` (`wingrc_app`) was left alone, so compose's
-   `:-` default for it never applies on live. The new compose file
-   accepted the file (`config -q`) before anything changed.
-3. **`ALTER ROLE wingrc`** through psql's stdin. Over the network
-   (`postgres:18` on `wingrc_default`, to `db`): old refused, new
-   accepted.
-4. **`deploy.sh`** to `6bb99da`: `/health` ok on all three components,
-   which also showed migrations running through the new owner password.
-   Then:
-   - the running backend's environment is `production`, so Secure is on;
-   - HSTS `max-age=86400` on both hosts;
-   - through the storage host, PUT, DELETE and POST were each refused by
-     nginx (403), and an unsigned GET by MinIO (403);
-   - a pending cookie signed with the old public key, at
-     `/auth/mfa/enroll`: 400;
-   - the restore test of step 1's snapshot passed;
-   - Jarrod signed out and in with password and TOTP.
-5. **The reads, again, just before the change:** roles `wingrc` and
-   `wingrc_app`; the IAM store holds only its format file; one bucket;
-   anonymous bucket listing, bucket root, and GET and HEAD of a real
-   object, all 403. No foothold visible today.
-6. **The MinIO hand step** at 13:31:24Z: one new value written as both
-   `MINIO_ROOT_PASSWORD` and `WINGRC_STORAGE_SECRET_KEY`, then the step
-   above, with `--force-recreate`. The backend was healthy at 13:31:57Z.
-   The worker started last, because it waits for the backend, so a
-   `ps` 31 seconds in read it "Up Less than a second". It had zero
-   restarts, and `/health` read ok on all three.
-7. **After:**
-   - all 31 objects read back with the same combined sha256 as before;
-   - the old MinIO password is refused and the new one accepted, on a
-     signed bucket listing;
-   - a logo, signed as the app signs it and fetched through the storage
-     host, answered 200 (`image/png`);
-   - in the browser, Jarrod saw Acme's logo, and downloaded and opened
-     evidence. His session survived both changes, as it should: a session
-     is a token row in the database, and the app's own role
-     (`wingrc_app`) did not change.
-
-**Two things about the step that are easy to misread (the brief,
-2026-11-18):**
-- **A link issued before the change stops working at the change.** A
-  presigned URL is signed with the secret it was made under, so from
-  13:31:24Z MinIO refused any logo or vendor-document link issued
-  earlier. They live 300 seconds (`storage.py`'s default, used by both),
-  so the effect was at most a failed download that works on retry. It is
-  not a fault.
-- **The command's makeup is the correctness of the step.** The app's
-  storage keys are the root pair (below, "The app reaches MinIO as
-  root"), so `minio`, `backend` and `worker` must take the new value in
-  one recreate, or the app is refused in between. nginx is in it for its
-  address, and `--force-recreate` is what actually restarts it. Remove any
-  one and the step still looks complete.
-
-The rollback copies of `.env` lived in `~claude`, mode 600, and were
-deleted once Jarrod's checks passed. Jarrod then ran the `chown`:
-`.env` is `wladmin:wladmin 640` (read 2026-11-18), so `claude` can read it,
-which is all compose and `deploy.sh` need, and can no longer write it. A
-later change to `.env` is Jarrod's. The Fernet key and the state-cookie
-key were already off their defaults. **Next:** option (b), `deploy.sh`'s
-named-service recreate, then the deactivated-account slice, then "A
-fresh install runs the app as a superuser", then "The app reaches MinIO
-as root". **Ahead of all four, 2026-11-18 (Jarrod):** the SSP import's
-write path and review session ("Importing implementation statements
-from a customer's SSP"). The four follow in this order.
-
 ### HSTS: one day first -- decided 2026-11-17 (#108)
+
+**Open (2026-12-03):** on at one day since #108. Lengthening it waits for two clean renewals, spring 2027 at the earliest (the end of this entry).
 
 **On, at `max-age=86400`, with no `includeSubDomains`,** on both hosts the
 deployment serves over TLS. It was commented out with sound reasoning:
@@ -14937,679 +19116,6 @@ about 90 days later. So the earliest is spring 2027.
 
 Jumping straight to two years is the mistake this records against.
 
-### A deactivated user could sign back in ✅ DONE (2026-11-20, bench-verified; migration 0076; branch `offboarding-holds`)
-
-Queued 2026-11-17 as "A deactivated account that never enrolled can sign
-in and reactivate itself", found while building #108's enrolment
-refusals. Built 2026-11-20 from Jarrod's brief.
-
-**The cause: `user.is_active = false` carried three meanings, and nothing
-on the row told them apart:**
-1. an invitee who has not enrolled;
-2. an account whose MFA an administrator reset, pending re-enrolment
-   (`reset_user_mfa` sets it on purpose);
-3. an account an administrator deactivated: offboarding.
-
-The first two must be able to enrol, so `enrollment_refusal` could not
-refuse an inactive account, and its docstring said so.
-
-**What a deactivated person could do, by path:**
-- **SSO: reactivated on sign-in.** The Entra callback treated any
-  inactive account as a first SSO sign-in and set `is_active = True`,
-  with no MFA state consulted. The widest of the three on paper. It
-  was not reachable, for two reasons found while testing it:
-  - SSO is not configured on live (the callback answers 501);
-  - the callback read the user row before setting the org, so under
-    `wingrc_app` RLS refused its own read and write. **SSO sign-in could
-    not complete for anyone on a cut-over deployment.**
-
-  **The SSO callback is fixed but has never been exercised.** It could
-  never have completed on a deployment running as `wingrc_app`. It had no
-  test until now, and there is still no run against a real Entra tenant.
-  The tests drive it with a stubbed MSAL, so they cover WinGRC's side of
-  the callback and nothing of Entra's. Whoever first configures SSO on a
-  live deployment is the first to run it, and should treat it as
-  untested. That person will also meet the defect queued below, "An
-  invited SSO account can never sign in for the first time", which no
-  test here reaches, because the tests seed `entra_oid` by hand.
-- **Password, MFA never enrolled: reactivated through enrolment.**
-  `/auth/login` checked `requires_admin_reset`, the lockout and the
-  password, never `is_active`, and answered `{"next": "enroll"}`.
-  `/auth/mfa/enroll/confirm` then set `is_active = True` and issued a
-  session. The audit log read `auth.mfa.enrolled`, not a reactivation.
-- **Password, MFA enrolled: refused, and already sound.** `/auth/mfa/verify`
-  refuses an inactive user. This is the case most people would test by
-  hand, which is why the defect was easy to miss.
-
-**Already working, and not touched:** deactivation revokes live
-sessions, session resolution refuses an inactive user, and API tokens
-refuse one. The hole was in minting a new session, not in holding an old
-one.
-
-**The fix:**
-- **`user.deactivated_at` (migration 0076).**
-  - It is set by `DELETE /users/{id}` and by `PATCH` with
-    `is_active=false`. The PATCH sets it even on an account already
-    inactive, because cancelling an invite is offboarding too; it wrote
-    no audit row before, since `is_active` did not change.
-  - `PATCH is_active=true` clears it, and that is the only thing that
-    does. That is a reinstatement, audited as `user.reactivate`, so it
-    reads apart from a first activation (`auth.mfa.enrolled`, or
-    `user.activation_change` on an invitee).
-  - `reset_user_mfa` does not set it, and leaves one already set: an
-    offboarded account whose MFA is reset stays offboarded.
-  - Who deactivated is the audit row's actor; the column holds when.
-- **Refused while it is set:**
-  - `/auth/login`, after the password, so account state is told only to
-    someone who authenticated. A wrong password still reads "Invalid
-    credentials";
-  - the Entra callback, before its activation block;
-  - `enrollment_refusal`, as its fifth refusal. Its docstring now says
-    the gap is closed and how.
-
-  Each refusal says "Account deactivated", the words session resolution
-  already used, and writes `auth.login.failed` with
-  `reason: deactivated`, so the user's history shows that someone still
-  holds a working credential.
-- **The users panel** says Active, Deactivated, or Awaiting enrolment
-  (`lib/userStatus.ts`), where it said Active or Inactive. It gains
-  **Reactivate** on a deactivated row; there was no way to reactivate
-  from the screen before, only the API. Deactivate is now offered on any
-  row not already deactivated, so a pending invite can be cancelled.
-
-**Follow-up the same day: Reactivate restores the state the account had
-reached, never more (branch `reactivate-restores-state`).** Jarrod asked
-at merge: deactivate a pending invite, then Reactivate it. Does the row go
-back to "Awaiting enrolment"? It did not. `PATCH is_active=true` set
-`is_active` as asked, so the row read "Active" for a person with no
-authenticator. That is the confusion this slice removes, one step along.
-Sign-in was not opened by it: an active local account with no MFA is
-still sent to enrolment. The screen was wrong, and so was the audit row's
-`after`.
-
-- **`users.has_completed_sign_up`** says whether an account has an
-  authenticator behind it:
-  - a local account, once MFA is enrolled;
-  - an SSO account, once an Entra sign-in has bound its `entra_oid`;
-  - an API account, always.
-
-  Its cases are written out in `test_offboarding.py`'s
-  `SIGNED_UP_CASES`.
-- **Reactivating an account that has not finished signing up** clears
-  `deactivated_at` and leaves `is_active` false. The row reads "Awaiting
-  enrolment" again, and the `user.reactivate` row's `after` says
-  `is_active: false`. The invite still works if it has not expired; a
-  test runs deactivate, reactivate, set password, enrol and confirm.
-- **`PATCH is_active=true` on an account only awaiting enrolment** is
-  refused with 409. Before, it made an invitee "Active" with no
-  deactivation involved. The screen never offered it; the API did.
-- **An SSO account awaiting its first sign-in** reads "Awaiting first
-  sign-in", since it never enrols here.
-
-**Backfill: read from the audit log, not left null.** The row cannot
-tell the three meanings apart, but the audit log can.
-
-- **The rule:** an account is backfilled when it is inactive now and its
-  latest activation event is a deactivation, either `user.deactivate` or
-  `user.activation_change` to false. `deactivated_at` takes that
-  event's time.
-  - An invitee has no such event, and an MFA reset writes
-    `user.mfa_reset`, which is not one, so neither is locked out. That
-    was the risk behind the brief's reading of "leave them null".
-  - A later reactivation is the latest event, and leaves the account
-    alone.
-- **A second rule** covers an account with no history: inactive and
-  MFA-enrolled can only be a deactivation, because a reset clears
-  enrolment. It could not sign in before either.
-- The migration prints how many rows each rule set. Both rules are
-  tested case by case, written out (`test_offboarding.py`).
-
-**Live's counts, read 2026-11-20 as the owner (a superuser, so RLS hides
-nothing):**
-- 5 users;
-- 3 inactive, all 3 anonymized, each with a `user.deactivate` in the
-  audit log;
-- 0 inactive with `mfa_enrolled` true.
-
-So the backfill sets 3 and 0 on live, and changes who can sign in for
-nobody: an anonymized account was refused already. The counts are why
-the audit-log rule was safe to take. Every inactive account on live has
-its deactivation recorded, and no invitee or reset is waiting to be
-caught by it.
-
-**`reset_user_mfa` and sessions: it now revokes them.** The brief asked
-whether leaving them was intended. It was not safe. An inactive
-account's session is refused while the account is inactive. But the row
-stayed live, and session resolution advances the idle heartbeat before it
-checks `is_active`, so a tab still polling kept it inside the 15-minute
-idle window. After the person re-enrolled, `is_active` was true again and
-that session was accepted, including one on the device whose loss
-prompted the reset. `PLAN-auth-rbac-completion.md` had called the same
-revocation in `patch_user` "consistency rather than a hole". That is
-corrected there, because every inactive account can become active again.
-`revoke_user_sessions`'s docstring lists the three callers, and
-`test_offboarding.py` walks `routers/users.py` and fails on a function
-that sets `is_active` to anything but True without calling it.
-
-**Found while testing: two tests CI never ran.**
-- **The SSO callback had no test at all.** The first one found the
-  missing `set_current_org` above.
-- **`test_onboarding.py` had no `integration` marker.** CI's
-  `integration` job runs `-m integration`, and its `backend` job has no
-  database, so its 47 database tests ran in neither. They ran only in a
-  full bench run.
-  - `test_logo_upload_too_large` had been red since the upload limits
-    landed (2026-11-19): it sent 11 MB and expected the handler's 422,
-    and the logo route's body limit now answers 413 first. Both answers
-    are right, so the test now sends one body of each size.
-  - The 47 are marked one by one. The file's architectural test needs no
-    database and stays unmarked, by CLAUDE.md's "mark the test, not the
-    module".
-
-**Verification (bench `wingrc_verify_offb`):** full backend suite with the
-test database, ruff, `tsc -b`, vitest (601), the build. Through real HTTP:
-- a deactivated SSO user is refused, and `is_active` stays false. A
-  control test shows the same callback activating an inactive account
-  that was never deactivated, so the refusal is the check's doing;
-- a deactivated local user with no MFA gets no enrol cookie, a forged one
-  is refused at enrol and confirm, and no session row exists;
-- a deactivated user with MFA is still refused at `/mfa/verify`;
-- an invitee runs the whole flow (invite, set password, enrol, confirm)
-  and gets a session, audited as enrolment, never reactivation;
-- an MFA reset re-enrols and signs in, and its pre-reset session stays
-  refused;
-- deactivate, refused, reactivate (which clears `deactivated_at`), then
-  sign in with password and code; the audit log has `user.deactivate`
-  then `user.reactivate`.
-
-**Jarrod's walk, on live after the deploy:**
-1. Administration › Users: invite a test account (local), complete its
-   enrolment from a private window, and sign out.
-2. Deactivate it. **Expect** the badge to read "Deactivated" and a
-   Reactivate button.
-3. Sign in as it with the right password. **Expect** "Account
-   deactivated", and no enrolment or code screen. A wrong password still
-   says "Invalid credentials".
-4. Reactivate it. **Expect** "Active", then a normal sign-in with its
-   code.
-5. Audit log, filtered to `user.reactivate`: one row, with
-   `deactivated_at` set before and null after.
-6. Invite a second test account and do not accept it. Deactivate it, then
-   Reactivate it. **Expect** "Awaiting enrolment", not "Active". Its
-   invite link still sets a password and enrols it, and it then reads
-   "Active".
-
-### No invite could be redeemed on live ✅ DONE (2026-11-20, bench-verified; migration 0077; branch `set-password-org-first`)
-
-**For seven weeks, no invite could be redeemed on live.** From the
-2026-09-29 cutover to `wingrc_app` until 2026-11-20, every
-`POST /auth/set-password` failed, both for a new invite and for an admin's
-password reset. Nobody tried one until Jarrod's offboarding walk on
-2026-11-20, and nothing in the product reported it. The last enrolment on
-live was 2026-09-04, before the cutover.
-
-**The exception, from live's backend log:**
-```
-File "/app/app/routers/auth.py", line 380, in set_password
-    user = db.get(User, user_row.id)
-sqlalchemy.exc.DataError: (psycopg.errors.InvalidTextRepresentation)
-  invalid input syntax for type uuid: ""
-```
-`set_password` read the user row before `set_current_org`. The read was
-refused by row-level security, and the 500 reached the browser as a
-bare "Internal Server Error". The Entra callback had the same ordering,
-fixed in #137.
-
-**Why an unset org gave a 500 here and nothing elsewhere.** Live's
-policies read the org three ways:
-- **38 tables** used `NULLIF(current_setting(…), '')::uuid`, so an unset
-  org matched zero rows, silently.
-- **The 5 auth tables** cast directly. That matched zero rows on a
-  pooled connection that had never set the org (NULL), and raised the
-  cast error on one that had (the empty string a transaction-local
-  setting reverts to). So the same defect read "User not found" or a
-  500, depending on which connection the request landed on.
-- **7 tables** are transitive, gated by a parent's policy.
-
-**Why the existing tests passed: the harness carried state between
-requests that production never does.** Seven `set_password` tests went
-through real HTTP and passed. One session served the test body and every
-request in the test, so:
-- **The identity map answered the read.** A user the test had made was
-  already loaded, so `db.get` returned it without a query, and RLS was
-  never asked.
-- **The org carried over.** An admin request earlier in the same test
-  set the org, and the outer transaction never ends, so a later
-  unauthenticated request ran with that org still set.
-
-`_app_session` now starts every request with no org and nothing loaded
-(flush, `expire_all`, `clear_current_org`), and `_authed` depends on the
-session, so it sets the org after that reset.
-
-**What the stricter harness found.** With only the harness changed,
-against unfixed code, 14 tests failed:
-- **The 10 `set_password` tests**, with live's exact exception
-  (`test_password_lifecycle.py` 6, `test_offboarding.py` 2,
-  `test_session_fixation.py` 1, and the invite test #138 added).
-- **3 `grant_membership` tests: a second real defect.** The route looked
-  the target user up with `db.get` while scoped to the org being granted
-  into. The target is normally homed elsewhere, so RLS hid it, and
-  every cross-org grant answered 404 "User not found" on a cut-over
-  deployment. The tests passed only because the user was in the identity
-  map. It now uses `auth.resolve_user_identity`, the definer function
-  made for exactly this cross-org lookup. An unset org does not cause
-  this one, an org set to the wrong tenant does, so 0077's function
-  would not have caught it; only the harness change did.
-- **2 SSO tests, a harness artifact.** The test's fake MSAL read
-  `user.entra_oid` lazily inside the request, after the harness had
-  expired it. The test now reads it first.
-
-**The class now announces itself (migration 0077).** Every policy that
-reads the org reads it through `public.rls_current_org()`. With the org
-unset, NULL or empty, that function raises SQLSTATE `WR001`: "app.current_org
-is not set: a row-level-security table was read before
-rls.set_current_org". It is called as `(SELECT …)`, so it runs once per
-query, and only when a row reaches the qual. A read of an empty table
-does not raise, and nor does an `audit_log` row with a null org.
-- This reaches routes neither the harness nor a reader thinks to
-  check. A read made before the org is set fails loudly with the cause
-  named, instead of reading "not found" or failing a uuid cast on an
-  unrelated line.
-- What it changes in behaviour: 38 tables went from silently empty to
-  raising. A path that read one of them with no org was getting nothing
-  back. That is always a defect, but one that looked like an empty
-  result. The full suite, as `wingrc_app`, passes with it.
-- The owner role is exempt from RLS, so the bench and a fresh install
-  running as the owner never evaluate it ("A fresh install runs the app
-  as a superuser").
-- `test_rls_unset_org.py` holds it two ways:
-  - every policy on an RLS table depends on the function (read from
-    `pg_depend`), except the seven transitive ones written out there;
-  - a read with no org raises `WR001`, from both the empty string and a
-    never-set connection.
-
-**No bare 500.** An error nothing handled now answers with "Something
-went wrong on the server and the request may not have completed. Try
-again; if it happens again, give your administrator this reference:
-…". The log line carries the same reference with the traceback, and the
-response carries nothing of the exception.
-- The handler is registered for `Exception`, which Starlette reaches only
-  from its outermost error middleware. A raised `HTTPException` keeps
-  its own status and words.
-- `test_unhandled_errors.py` asserts the three that matter exactly,
-  through a client that does not re-raise, as production does not:
-  "Invalid credentials" (401), "Account deactivated" (403, #137's), and
-  "Invalid or expired invite token" (400).
-- It says "may not have completed" rather than "nothing was changed",
-  because a route that commits more than once can fail after its first
-  commit.
-
-**Jarrod's walk, after the deploy.** Redeem the same invite token that
-failed (it was not burned: the 500 came before `invite_token_hash` was
-cleared). Then run the offboarding walk from step 1.
-
-**Walked on live 2026-11-20, on `a206e96`: every step passed.** The
-token that answered 500 redeemed unchanged; the account enrolled and
-signed in. Deactivate showed the badge and Reactivate. The right
-password answered "Account deactivated" with no enrolment or code
-screen, and a wrong one "Invalid credentials". Reactivate, then a normal
-sign-in with the code. One `user.reactivate` row. A pending invite
-deactivated and reactivated reads "Awaiting enrolment". The walk found
-three screens that show access without showing whether it is real:
-"The access screens did not say whether the access was real", below.
-
-### The access screens did not say whether the access was real ✅ DONE (2026-11-20, bench-verified; migration 0078; branch `access-shows-status`)
-
-Found on Jarrod's offboarding walk, three instances of one problem: a
-screen that shows access without showing whether it can be used.
-
-**1. Administration › User Directory showed no account status.** It is
-the cross-org access review, where someone answers "who has access to
-this organization". A deactivated user read exactly as an active one:
-Rob Tinfoil, deactivated, still showed MSP Admin on Acme MSP, Fasano
-Dev, Test Customer A and Winsorlabs, and the three anonymized users had
-live "Grant access…" buttons. `auth.all_users_directory()` returned
-memberships and `deleted_at`, nothing about sign-in.
-- Migration 0078 adds `is_active`, `deactivated_at` and `login_method`
-  to it, the fields `lib/userStatus.ts` reads. The directory now has a
-  Status column with the per-org tab's words, and a line under a
-  non-active account's memberships saying they cannot be used.
-- `accountStatus` reads Anonymized first. Anonymize requires an
-  inactive account, so an anonymized row read as Deactivated or Awaiting
-  enrolment on the per-org tab too.
-- An anonymized row offers no grant, and `grant_membership` refuses one
-  with 409, so the hidden button is not the only thing holding it.
-  A deactivated account can still be granted access, which it can use
-  once reactivated; nobody asked otherwise.
-
-**2. Deactivation is global and was confirmed as if it were not.**
-`is_active` and `deactivated_at` are on the user, so deactivating from
-Acme MSP's Users tab removed Rob's access to four organizations. That is
-right; the confirmation said only "Deactivate?".
-- `GET /orgs/{org}/users/{id}/access` returns the account's memberships
-  in every org (read through `all_users_directory()`, since the others
-  are outside the request's RLS scope) and `reactivates_to`.
-- Deactivate's confirmation names them: "…ends their access to 4
-  organizations: Acme MSP, Fasano Dev, Test Customer A, Winsorlabs. The
-  memberships are kept, so Reactivate restores them." Reactivate, which
-  had no confirmation, now has one and says what it restores, or that
-  the account returns to Awaiting enrolment.
-- `reactivates_to` is computed by `has_completed_sign_up`, the rule
-  PATCH applies, and a test checks the answer against what PATCH then
-  does. If the lookup fails, the sentence says the action reaches every
-  organization and names no count.
-
-**3. The audit log could not tell an offboarded account's sign-in from
-a typo.** Both were `auth.login.failed`, apart only in Details.
-- A refused sign-in, SSO callback or enrolment by a deactivated account
-  is now `auth.login.refused_deactivated`. A wrong password on the same
-  account stays `auth.login.failed`, because the state is told only to
-  someone whose credential checked out.
-- Rows from before keep `auth.login.failed` with reason `deactivated`;
-  a record is not rewritten. The audit list shows the reason under the
-  action for login failures, and marks both forms "Sign-in by a
-  deactivated account", so the walk's own row on live reads correctly.
-
-### A deactivated account could still be granted access ✅ DONE (2026-11-23, bench-verified; migration 0079; branch `app-role-by-default`)
-
-**Jarrod's decision (2026-11-23): refuse a grant of org access to a
-deactivated account.** The reason is the one #141 was built on: the
-directory shows status beside the org chips, so if a deactivated account
-keeps accumulating grants, the screen shows "Deactivated" beside access
-that reads as real, and the reader is back to not knowing what is true.
-
-**The case for allowing it, and why it is answered:** pre-staging access
-for someone about to be reactivated. That workflow already exists:
-reactivate, grant, deactivate again if needed. Three actions, each
-audited and each visible, instead of one silent one. Nothing is lost by
-requiring it to be explicit. Do not re-open this without a case the
-three steps cannot serve.
-
-**Two paths granted access, and both now refuse:**
-- **`grant_membership`** answers 409: "This account is deactivated.
-  Reactivate it before granting it access to another organization." It
-  reads `deactivated_at` through `auth.all_users_directory()`, because
-  the target is usually homed in an org RLS hides from the request. The
-  directory shows "Reactivate before granting access." in place of the
-  button. An account awaiting enrolment (inactive, not deactivated) can
-  still be granted access.
-- **Creating an org** grants every MSP admin and engineer a membership
-  (`org_membership.provision_new_org_memberships`) through
-  `auth.msp_role_users()`, which read neither `deactivated_at` nor
-  `deleted_at`. So a new org gave a deactivated MSP admin, and an
-  anonymized one, access, with no audit row naming them. Found by
-  searching for every grant path, not only the button. Migration 0079
-  adds both filters.
-
-**Live, read before the change (as the owner, read-only):** of 7
-accounts, 3 are deactivated and 3 anonymized. Three memberships postdate
-their account's offboarding: anonymized users' memberships in Acme MSP
-dated 2026-08-07. That is migration 0023's backfill (its create date,
-five rows that day), which copied every user's home org, not a grant.
-No account holds a membership in an org created after it was
-offboarded. The check returned rows, so its zero for org-creation grants
-is not an empty filter's.
-
-**Verified on the bench** (the previous entry's runs), each red and
-then green once undone:
-- the 409 removed -> `test_a_deactivated_account_cannot_be_granted_access`;
-- 0079's filter removed, with the test database rebuilt from the
-  mutated chain ->
-  `test_a_new_org_grants_no_access_to_deactivated_or_anonymized_msp_accounts`;
-- the directory offering Grant on a deactivated row -> the directory
-  test.
-
-**Access already held: revoked for anonymized, kept for deactivated
-(Jarrod, 2026-11-23, at #142's merge; branch `anonymize-revokes-access`).**
-0079 only stopped new grants. The directory still showed three
-anonymized accounts holding C3PAO Assessor and Customer POC on Acme MSP,
-and anonymizing left every membership in place.
-- **Anonymized: revoked.** It can never sign in again, so its rows are
-  noise on a screen whose job is answering "who has access".
-  `users.anonymize_user` now calls
-  `org_membership.revoke_every_membership`, which reads the account's
-  memberships through `auth.all_users_directory()` (every org's, not
-  only the request's), and deletes each under that org's own context
-  with an `org_membership.revoke` audit row in that org's log
-  (`context.via = "user.anonymize"`). Each org's history then says who
-  stopped having access to it. `user.anonymize` records
-  `memberships_revoked`. It is the same hard delete with an audit row
-  as `revoke_membership`.
-- **Deactivated: kept.** #141's Reactivate confirmation promises to
-  restore what the account had and names those orgs, so the rows are
-  what it restores.
-- **The rows already there** are cleared by `wingrc
-  memberships-revoke-anonymized --reason ...`. It is dry-run by default,
-  lists each row, and with `--apply` revokes through the same function,
-  then reads the directory again and fails if any anonymized account
-  still holds one. It runs as the app role: the directory is unscoped,
-  so no tenant's rows are hidden from the list, and each org's rows are
-  written under that org.
-- **Why no definer function:** writes for each org are made under that
-  org's context, the way `create_org` writes the new org's first audit
-  row, so RLS applies to them rather than being stepped past. The
-  request runs as `wingrc_app` in the suite (`conftest._app_session`),
-  so the test of a second org's revoke is a test of that.
-- **Why revoking access already held is safe: the history is in the
-  audit log, not in the membership rows.** `org_membership` answers one
-  question, who has access now, and a row for an account that can never
-  sign in answers it wrongly. The record of who had access, when, and
-  who ended it is each org's audit log. Every revoke writes an
-  `org_membership.revoke` row there, with the role that was held and the
-  actor, beside the account's own `user.deactivate` and `user.anonymize`
-  rows, which stay untouched (ADR 0006). So the access list stops
-  being wrong without the record being lost. The grant itself was never
-  an audited event for these three: migration 0023's backfill made the
-  rows, so the revoke row is the first entry in the log that names them.
-- **Checked before applying: nothing a deliverable renders reads
-  membership.** `bundle_service.py`, which renders the bundle and the
-  SSP PDF, never queries `user` or `org_membership`. Personnel there
-  comes from `contact`. Review-cycle reviewers are copied when a cycle
-  opens, from `auth.org_reviewer_candidates()`, which already requires
-  `is_active`, so an anonymized account was never one, and a revoke does
-  not touch reviewer rows already copied. A bundle or SSP for Acme MSP
-  reads the same before and after.
-- **Live, 2026-11-23, after deploying #142 and #143 (`fe50dca`):** the
-  dry run, as `wingrc_app` with no override, listed exactly three rows,
-  all on Acme MSP: `4cc667f6` customer_poc, `c15bc9ab` c3pao_assessor,
-  `e2d47b9b` c3pao_assessor. The directory read alongside it showed
-  seven accounts: those three anonymized, and four not anonymized, none
-  of them listed. Applied only after Jarrod read the list.
-- **Applied, 2026-11-23 21:15 UTC:** "Revoked 3 membership(s) on 3
-  anonymized account(s)", exit 0. A second run: "Nothing to do". The
-  directory afterwards: the three anonymized accounts hold no
-  memberships. The four others are unchanged:
-  - Jarrod Winsor and Rob Tinfoil, `msp_admin` on Acme MSP, Fasano Dev,
-    Test Customer A and Winsorlabs;
-  - Test Customer and Jarrod Test 2, `customer_poc` on Acme MSP.
-
-  Acme MSP's log has three new `org_membership.revoke` rows, one per
-  account, carrying the role each held (`customer_poc`,
-  `c3pao_assessor`, `c3pao_assessor`). Each names the actor
-  `cli:memberships-revoke-anonymized` (system) and the reason given.
-  They sit beside the one earlier revoke in that log (2026-09-12, by
-  an admin).
-- **What "backfill rows, not grants" rests on (Jarrod asked, at #144's
-  merge).** The revoke rows' reason states it as fact, and those rows
-  cannot change. This is the evidence, and the one part that is
-  inference.
-  - **Read before the revoke (2026-11-23, as the owner):** all three
-    rows had `created_at` on 2026-08-07. Only the date was read, not
-    the time. Five membership rows in the whole table were created that
-    day, and five users existed before it.
-  - **0023 inserts one row per user, unaudited:** `INSERT INTO
-    org_membership ... SELECT gen_random_uuid(), id, org_id, role, now()
-    FROM "user"`. It was authored 2026-08-07 (`c8af6343`, Create Date
-    2026-08-07).
-  - **Read after the revoke:** the two surviving 2026-08-07 rows, Jarrod
-    Winsor's and Test Customer's on Acme MSP, share one `created_at` to
-    the microsecond: `2026-08-07T10:55:20.887878+00:00`. `now()` is
-    fixed per transaction, so those two came from one statement.
-  - **No grant event names them.** I read every org's log: no
-    `org_membership.*` row names any of the three except the three
-    revokes. The earliest `org_membership.*` row in the whole log is
-    2026-09-12, and the grant route that writes `org_membership.grant`
-    landed 2026-09-11 (`305828e8`, M.8). No grant through the app could
-    have made a row on 2026-08-07. The org-creation path predates that
-    too, but Acme MSP was created 2026-07-06.
-  - **The inference:** that the three revoked rows carry that same
-    microsecond timestamp. Their times were never read, and the rows are
-    gone. Snapshot `20261123T205808Z`, taken before the deploy, holds
-    them. It is under `/var/lib/wingrc-snapshots/wingrc/`, which the
-    `claude` account may not read, and I did not read it through docker.
-    Five rows on the day 0023 was written, matching the five users of the
-    time, with two of them proved to be one statement and no other path
-    able to write them, make it very likely. It is not shown. Reading
-    the three timestamps from that snapshot would close it.
-- **The walk had a wrong premise.** #142's and #143's walk steps assumed
-  Rob Tinfoil reads Deactivated. On live, nobody reads plain
-  Deactivated: #141's walk deactivated and reactivated Rob and Jarrod
-  Test 2 on 2026-11-20. The "3 deactivated" in the read before 0079
-  were the three anonymized accounts, which are deactivated too. Those
-  steps need an account deactivated first (Jarrod Test 2).
-- **Walked 2026-12-01,** carried in #146's walk. **Reported by
-  Jarrod:** the User Directory shows the old accounts as expected. That
-  is the step reading the Anonymized, Deactivated, Active and Awaiting
-  enrolment states. The other carried steps (the audit rows, the
-  Reactivate and Deactivate dialogs, the deactivated sign-in) are not
-  recorded as checked.
-
-### The bundled breached-password list does not exist ✅ DONE (2026-11-27, branch `breached-password-list`) -- queued 2026-11-20
-
-**Done 2026-11-27: a list ships, and it refuses what it lists.** What was
-decided and built is at the end of this entry, under "Built".
-
-**What was found.** `auth._load_common_passwords` reads
-`app/data/common_passwords.txt`. That file has never been committed: no
-`app/data/` exists in the repo or in the running image. A missing file
-was caught as `FileNotFoundError` and read as an empty set, with nothing
-logged. So the local check passed every password, and the only
-breached-password check was the HIBP k-anonymity call. That call fails
-open: on a timeout or network error it passes the password.
-
-**On an air-gapped or GCC High deployment, the breached-password check
-has never done anything.** HIBP is unreachable there, and the local list
-does not exist. On live, HIBP is reachable, so the check has worked
-through HIBP alone.
-
-**Fixed 2026-11-20, in `set-password-org-first`: it is no longer
-silent.** With `pwned_passwords_check` on and the list absent:
-- the backend logs an error at startup;
-- the first load logs it again;
-- `/health` reports `breached_password_list: "missing: …"`, which
-  `deploy.sh` prints on every deploy.
-
-It is reported, not a readiness condition. Refusing to start would take
-every deployment down, live's included, until a list ships, and a
-restart does not ship one (`test_breached_password_list.py`).
-
-**The decision still open: what to bundle.**
-- the source: a published list of the most common breached passwords,
-  for example the top N of the HIBP corpus or SecLists;
-- the size: the image and memory cost against coverage;
-- the licence: whatever is bundled ships in an AGPL image to every
-  deployment.
-
-Until it is decided, an air-gapped deployment's password policy is
-length and composition only, and the startup error and `/health` say so.
-
-**Measured 2026-11-27, before deciding.** The 15-character minimum
-decides most of it:
-- **SecLists' Pwdb top 1M:** 5,434 of its 1,000,000 entries are 15
-  characters or longer (0.5%).
-- **The NCSC top 100k:** 359 of 99,840.
-- **Pwdb top 10M:** 122,473 distinct keys after lowercasing, 2.0 MB.
-- **HIBP:** three range samples averaged about 2,200 hashes per prefix.
-  Across 1,048,576 prefixes that is about 2.2 billion SHA-1 hashes,
-  about 85 GB as text. Hashes cannot be filtered by length, so a top-N
-  slice small enough for the image is mostly passwords the policy
-  already refuses.
-
-**Decided (Jarrod, 2026-11-27).**
-- **Option 1, built: the 15-to-128-character entries of Pwdb top 10M,
-  committed as keys rather than plaintext.** 122,000 real leaked
-  passwords in a public repository for a compliance product would trip
-  secret scanners and corporate clone policies. Keys also avoid the
-  question of whether the MIT grant on a compilation reaches the
-  strings themselves. Neither SecLists' licence nor the unverified
-  CC BY on HIBP's data is relied on: the file is keys plus a documented,
-  reproducible provenance.
-- **What the hashing achieves, and what it does not (Jarrod,
-  2026-11-28).** It is not a secrecy control and must never be treated
-  as one. A 64-bit truncated SHA-256 of a lowercased password from a
-  published list is reversible by anyone holding that list, which is
-  anyone: hash every entry and compare. Its purpose is narrower: to keep
-  plaintext leaked credentials out of a public repository and out of
-  secret scanners and clone policies. Nothing confidential is in the
-  file, and nothing about it should be described as protecting the
-  passwords it lists.
-- **The truncation fails in the safe direction.** Cutting the digest to
-  16 hex digits can only add false positives, never false negatives. A
-  listed password always produces its own key, so it is always refused.
-  A collision means an unlisted password shares a key with a listed one
-  and is refused too: a person picks another password. No collision can
-  make a banned password pass. At 64 bits over about 1.2e5 keys the
-  chance for any one password is about 7e-15.
-- **Option 2, not built: the full HIBP corpus supplied by the operator
-  and mounted.** About 40 GB in binary form is too much to ask of a
-  self-hosting MSP, and it adds little once the 15-character floor
-  applies. It would also turn a missing list into something the
-  operator can fix, which puts it back on the banner and reopens the
-  rule just closed. **Trigger:** a customer requiring offline coverage
-  equivalent to HIBP.
-- **Not considered further:** a top-N slice of HIBP in the image, for
-  the length reason above.
-
-**Built 2026-11-27.**
-- **`app/breached_passwords.py` holds the key function, the reader and
-  the generator.** `breached_key` (the first 16 hex digits of SHA-256
-  over the lowercased password) is what `build` writes and what
-  `auth.check_pwned_password` looks up. One function in one module, so
-  generation and lookup cannot hash different strings. Jarrod named
-  that as the failure to guard against: a case mismatch would never
-  match and would look exactly like a working check.
-- **Reproducible:** `python -m app.breached_passwords --check` downloads
-  the source at SecLists commit `12274c98`, refuses it unless its
-  SHA-256 is `18dc49ca...`, rebuilds, and compares byte for byte. The
-  file's header carries the URL, the SHA-256 and the filter. Reproduced
-  from the pinned URL on 2026-11-27.
-- **`/health` reports `missing`, `empty` or `stale`** (another key
-  version), each with no list read. *(Superseded 2026-11-28, below:
-  `/health` now reads the whole file once and keeps the result.)*
-- **Tests prove it with a known positive, never a count.**
-  - `manchesterunited` is in the source in lowercase. Typed as
-    `mAnChEsTeRuNiTeD`, it is refused through `/auth/change-password`
-    with HIBP made unreachable.
-  - `manchesterunitex`, in neither the source nor the file, is accepted.
-  - A source of the test's own, mixed case with CRLF, goes through
-    `build`, and a third casing is refused.
-- **Mutations, run locally:** dropping `.lower()` from `breached_key`,
-  and restoring the old plaintext lookup, each turned the positive
-  tests red. The bench mutation inside the container is in the PR.
-
-**Follow-up 2026-11-28 (Jarrod): the loader checks it read the whole
-file.** The header recorded the key count `build` wrote, but nothing
-compared it with what was loaded. The SHA-256 in the header is the
-source's, not this file's. So a truncated or half-written file loaded as
-a smaller list, and `/health` read `ok` while the check refused less.
-- **`breached_passwords.damage`** compares the header's `keys` with the
-  keys read, and requires every key to be 16 lowercase hex digits. A cut
-  inside the last line leaves the count equal, and the half key is what
-  shows it.
-- **A mismatch is `incomplete: ...`** in `/health`, on startup's log and
-  as a deploy `WARNING:` line. Its keys are still asked: every key read
-  is a key `build` wrote, and a wrong refusal is the safe direction, so
-  the list stays weaker without going silent.
-- **The file is read once per path and kept.** The 2026-11-27 `/health`
-  read only the header, so it could not see truncation. Now startup's
-  call reads it all, and `/health` reads the kept result. The cost is
-  paid once.
-- **Tests:** a file cut in half, cut inside its last line, and with a
-  key appended are each `incomplete`; a truncated list still refuses a
-  key it holds; `/health` reports a truncated list through the endpoint.
-  Removing the count comparison turned four red, and removing the format
-  check turned the cut-inside-a-line test red.
-
 ### An invited SSO account can never sign in for the first time -- queued 2026-11-20, found while testing the deactivated-account slice; not reached on live, where SSO is not configured
 
 **The defect.** The Entra callback finds the account with
@@ -15635,848 +19141,9 @@ starts from an invite, not a seeded oid, and a first run against a real
 tenant (the callback has never had one; see "A deactivated user could
 sign back in").
 
-### A fresh install runs the app as a superuser, so row-level security is off ✅ DONE (2026-11-23, bench-verified; branch `app-role-by-default`) -- queued 2026-11-18 (the brief's finding)
-
-**Done 2026-11-23; what was built is at the end of this entry, under
-"What was built". The fix as planned below was narrowed: the one-shot
-provisioning service is not built, and the backend still holds the
-owner's URL. That half stays queued with "The app reaches MinIO as
-root".**
-
-**The defect.** `docker-compose.yml`'s `WINGRC_DATABASE_URL` defaults to
-the owner, `wingrc`, built from `POSTGRES_PASSWORD`. The comment beside
-it says so on purpose: "a fresh install has no wingrc_app password yet".
-The comment under it adds that the owner "can run DDL, so migrations
-work without it today". `docs/deployment.md` agrees ("Leave it unset...
-including on a fresh install"), and its step 1 never switches the app
-to `wingrc_app`. No page in `docs/` says how: the only written
-`ALTER ROLE wingrc_app PASSWORD` is in this file, in the bench entry. So
-a fresh install, following the guide, serves every request as `wingrc`.
-
-**What that turns off.** Postgres skips row-level security for a table's
-owner unless `FORCE ROW LEVEL SECURITY` is set, and migration 0060 says
-it is set on no table. It goes further than the brief's reading: `wingrc`
-is the image's `POSTGRES_USER`, a superuser (`rolsuper` and
-`rolbypassrls` both true on live, read 2026-11-18). Postgres skips RLS
-for a superuser even with FORCE. Every policy from 0001 to 0061 is inert on a
-fresh install, and tenant isolation rests on the routers'
-`require_org_access` alone. A query that forgets its org scope returns
-another tenant's rows, which CLAUDE.md says the database prevents.
-CLAUDE.md's sentence is true of live and was never true of the product.
-
-**`FORCE ROW LEVEL SECURITY` is not the fix. Do not write that
-migration.** It is the obvious answer, since 0060 names it and the brief
-reasoned from it. FORCE makes a table's *owner* obey RLS. It does nothing
-for a superuser, who is exempt with or without it, and the app here
-connects as one. A migration setting FORCE on every table would change
-nothing on a fresh install, and every test would still pass. Only
-changing the role the app connects as works.
-
-**Live is not affected, checked 2026-11-18:** the backend and worker
-connect as `wingrc_app`, not a superuser, without `BYPASSRLS` (cut over
-2026-09-29, recorded above). The product ships the other way, and the
-repo is public.
-
-**Nothing at runtime needs the owner (checked 2026-11-18).**
-- **The code:** no request or worker path runs DDL. The only owner-only
-  statements outside migrations are `snapshots.py`'s restore (`CREATE
-  ROLE`) and the `row_security = off` counts in `snapshots.py` and
-  `engine.every_tenant_assessments`. The snapshot commands connect
-  through `WINGRC_MIGRATION_DATABASE_URL`, and the count serves CLI
-  commands run with the owner override. Cross-tenant worker jobs go
-  through SECURITY DEFINER functions (`scheduler.py`'s rule).
-- **Live:** the backend and worker have run as `wingrc_app` for seven
-  weeks, with migrations on the separate URL.
-- **What needs the owner, and already has its path:** migrations;
-  `wingrc-admin` (the first org and user); `seed*`, `reset-dev`,
-  `sprs-rescore`, `backfill-missing-control-states`; snapshots and
-  restore. All are provisioning or administration, run as the owner
-  through the migration URL or the override (`docs/deployment.md`,
-  "The CLI runs as the app role").
-- **One untrue claim found on the way:** `scheduler.py`'s docstring says
-  `db.py:SessionLocal` is "the owner role". It has been untrue of live
-  since the 2026-09-29 cutover. Recorded in "Docstrings' universal
-  claims", where the next sweep starts.
-
-**The same defect as MinIO's, with the same cause and fix.**
-Provisioning needs a privilege the running app does not: DDL here, bucket
-creation there. Startup was made to provision, so the runtime kept the
-privilege. Move provisioning out, and the runtime role can be the
-restricted one. For Postgres the owner runs migrations and the app gets
-`wingrc_app`. For MinIO, root creates the bucket and the app gets a
-scoped account. Two subsystems, one shape.
-
-**#108 closed the credentials question and left the privilege question
-open behind it.** It made every credential required and generated, and
-left the *role* the app uses at the owner. The two looked like one thing.
-The reason the default stayed the owner ("no shippable default for a
-credential", 2026-09-29) no longer holds: `deploy/generate-env.sh` now
-generates every required secret. It could generate `wingrc_app`'s too.
-
-**The most consequential of the three startup conveniences.**
-- **The Fernet default** made a guard unreachable.
-- **MinIO's root** widened what a compromise of the backend reaches.
-- **This one** turns off the control that keeps tenants apart, in a
-  multi-tenant compliance product.
-
-**Found while checking: the owner's password sits in the runtime's
-environment on live too.** The backend and worker both carry
-`WINGRC_MIGRATION_DATABASE_URL` (the backend runs migrations as it
-starts) and `WINGRC_TEST_DATABASE_URL`, both `wingrc`, a superuser.
-`WINGRC_TEST_DATABASE_URL` is compose's literal in the shared anchor; no
-runtime code reads it. So the cutover protects against a query that
-forgets its scope, which is what RLS is for. It does not protect against
-a leak of the runtime's environment, which hands over the superuser. That
-is MinIO's blast-radius finding again, on Postgres. The fix below moves
-migrations out of the app's start, so the runtime no longer needs that
-URL at all.
-- **`WINGRC_TEST_DATABASE_URL` removed from compose, 2026-11-18 (the
-  brief's instruction, pulled ahead of the queue).** It had only a cost.
-  Checked first:
-  - no code under `backend/app` reads it;
-  - `deploy.sh`, the snapshot scripts and the restore test do not;
-  - the tests do, from the environment (`conftest._test_db_url`). The
-    bench's step 4 and the README ran `pytest` inside the container,
-    where compose put it. Without it every integration test there skips
-    silently, because the bench sets no count floor. So step 4 now passes
-    the URL for that run, built from the container's owner URL, and sets
-    `WINGRC_MIN_TESTS_RUN`.
-
-  **On the bench** (`wingrc_verify_1118t`, `0e25b0e`): the variable was
-  absent from the backend's environment. The new step 4 ran 2151 passed,
-  41 skipped. The old command with the floor ran 803 and skipped 1389, and
-  failed on "count floor not met"; without the floor it would have passed.
-  My first floor, 500, would have passed it too, because about 800 tests
-  run with no database. The floor is 1500.
-
-  **This was the June integration-job defect, about to recur in a new
-  place.** From 2026-06-30 to 2026-09-03 CI's `integration` job set
-  `WINGRC_DATABASE_URL` but not `WINGRC_TEST_DATABASE_URL`, so every
-  integration test skipped and the job was green for nine weeks
-  (`afdea25`). That one was discovered. This one was prevented: the
-  search for what reads the variable found step 4 before the change
-  merged, and the count floor is what makes the bench command fail
-  rather than pass if it happens again. The control run shows it
-  failing. The floor itself is "A silently-skipping test job now fails"
-  (2026-09-30).
-
-  `tests/test_compose_required.py` fails if the variable comes back (seen
-  red with it put back). It
-  leaves live's environment at the next deploy, whichever slice that is.
-  That leaves `WINGRC_MIGRATION_DATABASE_URL`, which is the real work, in
-  the fix below.
-
-**The fix, to settle in the slice:**
-1. **Provisioning holds the owner; the runtime never does.** A one-shot
-   step (a compose `migrate` service, or a documented first-run command)
-   runs migrations, sets `wingrc_app`'s password from `.env`, and exits.
-   The backend's start stops running `alembic upgrade head`. It checks
-   that the schema is at head and refuses clearly when it isn't.
-   `deploy.sh` runs the step before recreating the app.
-2. **Compose's default becomes `wingrc_app`,** built from a new required
-   `WINGRC_APP_DB_PASSWORD` that `generate-env.sh` fills. The owner URL is
-   passed only to the provisioning step and the snapshot and CLI paths
-   that need it. (`WINGRC_TEST_DATABASE_URL` already left, above.)
-3. **The guide:** step 1 provisions as the owner and serves as
-   `wingrc_app`. "Database roles" stops saying a fresh install should
-   leave the split unset, and "Moving off a default credential" gains
-   the move for a deployment still serving as the owner.
-4. **Tests and mutations:**
-   - a fresh bench install through the guide serves as a non-superuser
-     without `BYPASSRLS`, with no owner URL in the backend's environment;
-   - a cross-tenant read through the app is refused there;
-   - mutation: compose's default put back to the owner, and the test
-     goes red.
-
-   This is also "The bench runs as the owner" fixed by construction: a
-   bench built by the guide runs as the app role. It breaks
-   `docs/bench-stack-verification.md` step 4, which reads the owner URL
-   from the backend's environment; that entry's cost list says how.
-
-**Order:** first of the two startup-privilege entries, by the brief's
-recommendation. It decides tenant isolation, and MinIO's decides blast
-radius. Both after the deactivated-account slice (done 2026-11-20),
-so this one is next. The
-move for an existing deployment is a migration-day step like #108's, and
-live needs only the environment part: it already serves as `wingrc_app`.
-
-**What was built (2026-11-23).** Jarrod's brief asked for the default,
-the ordering argued out, the upgrade note written before the change, and
-above all a reading on `/health`.
-
-- **The finding, in one line:** every policy from 0001 on, and 0077's
-  WR001, were inert on a fresh install, because the app served as a
-  superuser, while live had been fine since 2026-09-29 because its `.env`
-  names `wingrc_app`. Nothing reported either state. The first evidence
-  of live's cutover anyone had was a policy raising (#139).
-- **Compose's defaults.** `WINGRC_DATABASE_URL` defaults to `wingrc_app`
-  with a required `WINGRC_APP_DB_PASSWORD` (`${VAR:?}`, no default, the
-  same decision as `POSTGRES_PASSWORD` and `WINGRC_ENVIRONMENT`).
-  `WINGRC_MIGRATION_DATABASE_URL` defaults to the owner from
-  `POSTGRES_PASSWORD`. `deploy/generate-env.sh` fills the new one.
-  `tests/test_compose_required.py` holds all three.
-- **Where the password is set: the backend's start.** `backend/start.sh`
-  runs migrations as the owner, then `python -m app.app_role`, then
-  uvicorn. The order is forced: 0016 creates the role with no password,
-  only the owner can `ALTER ROLE`, and the app must not serve before the
-  role authenticates. The step connects as the app first and writes only
-  if that fails, sending a SCRAM verifier computed by libpq, never the
-  plaintext. It acts only on `wingrc_app`. Rejected, with reasons in
-  `app/app_role.py`:
-  - **A migration that reads the variable:** a migration runs once, so a
-    changed password or a restored snapshot (whose role has no password,
-    and whose schema is already at head) would never get one. It would
-    also put the secret into `alembic upgrade --sql` output.
-  - **A documented command:** a step owed again after every restore and
-    rotation, and the guide already had one nobody could follow: no page
-    in `docs/` said how to set this password.
-  - **A one-shot compose service holding the owner's URL:** the right end
-    state, not built here, because deploy.sh, the snapshot scripts and the
-    CLI's owner override all read the owner's URL from the backend's
-    environment. Queued with MinIO's entry; `app_role.main` moves into it
-    unchanged.
-
-**What this did not change: the owner's URL lives in the serving
-processes (Jarrod's question at the merge, 2026-11-23).** The start step
-runs `ALTER ROLE` as the owner, through `WINGRC_MIGRATION_DATABASE_URL`.
-That variable is in `x-backend-env`, so the backend and the worker hold
-a superuser's connection string for the life of the process. It is not
-transient. It was already there before #142: the backend has run
-`alembic upgrade head` at start since long before, and live's backend
-and worker both carried the variable (names read 2026-11-23, values
-not). #142 added a use of it, not the exposure. RLS still stops a query
-that forgets its org, but anything that can read the process
-environment finds the owner's URL beside the app's. That is the reason
-for the one-shot provisioning container, not tidiness. Its blockers are
-the readers that take the URL from the backend's environment today:
-`snapshots.py` (run by `snapshot.sh` as `docker compose run ...
-backend`), the CLI owner override, and migrations at start. Each needs
-a home that is not a serving container.
-- **`/health`'s `database_role`**, read from the connection answering the
-  request (`app_role.ROLE_SQL`): `role`, `superuser`, `bypassrls`,
-  `owner_of_rls_tables` (RLS tables without FORCE whose owner's
-  privileges the role holds), and `row_level_security`: `enforced`, or
-  `bypassed: <role> is a superuser` (or has BYPASSRLS, or owns N tables),
-  saying the database does not keep tenants apart on that deployment.
-  Reported, not a readiness condition, like the breached-password list:
-  a deployment may serve as the owner on purpose, and a restart changes
-  nothing. deploy.sh prints the body, so every deploy shows it.
-- **The upgrade note, written before the change** (`docs/deployment.md`,
-  "A deployment still serving as the owner"): such a deployment does not
-  start with this compose file. Compose refuses, naming
-  `WINGRC_APP_DB_PASSWORD`. That is deliberate: the alternative is to
-  keep serving as the owner silently. The move is snapshot,
-  `generate-env.sh` (fills only that variable), `deploy.sh`, and the CLI
-  then needs the owner override. To stay on the owner on purpose, set
-  `WINGRC_DATABASE_URL` to it, and `/health` says so.
-- **Live is not touched:** its `.env` sets both URLs, and compose never
-  evaluates a default whose variable is set, nested `:?` included
-  (measured on wl-util-1, Compose v5.7.0: `OUTER` set and `INNER` unset
-  resolved to `OUTER`; both unset refused naming `INNER`). Live's reading
-  before the deploy, through the backend's own `SessionLocal`:
-  `wingrc_app`, not a superuser, no BYPASSRLS, owns no RLS table.
-- **The guide gained the first-run commands it never had.** Step 4 now
-  says to check `/health` reads `enforced`, then `seed-catalog` and
-  `wingrc-admin` with the owner override. `manage.py`'s usage said
-  `wingrc-admin bootstrap-admin`, which the single-command Typer app
-  refuses as an extra argument; found on the bench.
-- **Fixed on the way:** `scheduler.py`'s "the owner role" (listed in
-  "Docstrings' universal claims"), `env.py`'s "consumed here and nowhere
-  else" (the snapshot commands read it too), `config.py`'s "today both
-  are the owner".
-
-**Verified on the bench** (`wingrc_verify_r` at `6db293d` and
-`wingrc_verify_r2` at `32a278d`, each a fresh clone set up by the guide's
-step 1 as written):
-- **Each required variable emptied in turn,** `docker compose config`
-  refused naming it, all nine. A `.env` from before this change (no
-  `WINGRC_APP_DB_PASSWORD`, no URL) refused naming
-  `WINGRC_APP_DB_PASSWORD`. Live's shape (both URLs set, no new variable)
-  resolved to the two URLs given.
-- **From empty volumes,** the backend logged `wingrc_app could not
-  connect (... password authentication failed ...); set its password`,
-  came up healthy, and `/health` read `wingrc_app`, `enforced`, migration
-  0079. After a restart: `wingrc_app authenticates: nothing set.`
-- **With the step removed from `start.sh`,** from empty volumes: the
-  backend stayed `unhealthy` and `/health` answered 503
-  `unreachable: OperationalError`. deploy.sh would have failed there.
-- **Real connections, not a shared session** (two orgs committed through
-  an owner engine first, then the app's own `SessionLocal`):
-  - as the app role with org A set, A's row read and B's returned
-    nothing;
-  - as the app role with no org, the read raised WR001;
-  - as the owner with no org, B's row read, which is the old default's
-    behaviour, and why the WR001 test passes vacuously there. The suite
-    holds the same three in `tests/test_app_role.py`.
-- **The CLI:** `sprs-rescore` as the app role refused, naming the
-  override; with it, it ran (0 assessments, dry run). `seed-catalog` and
-  `wingrc-admin` with the override, as the guide's step 4 now writes
-  them: exit 0, and the new admin signed in through the app. `wingrc-admin`
-  as the app role failed with a database error, exit 1, nothing
-  committed. `seed-catalog` as the app role, run after the catalog was
-  seeded, exited 0: the guide's list of commands that need the owner
-  includes it, and that was not shown here.
-- **Full suite** (audit coverage on, floor 1500): **2291 passed, 59
-  skipped**. The first run had 13 failures, all from the slice's own
-  tests: conftest's `HealthProbeSession` did not answer the new query,
-  and my `/health` test assumed requests run as the owner, where
-  `_app_session` runs them as `wingrc_app`. Ruff clean. The suite changes
-  `wingrc_app`'s password and puts the verifier back; the bench app read
-  `enforced` after it, through a new connection.
-- **Frontend:** 617 tests passed in 58 files; `tsc -b` and the build
-  passed.
-- **Mutations,** each red and then green once undone:
-  - compose's default user put back to `wingrc` ->
-    `test_requests_are_served_as_the_app_role_by_default`;
-  - the step's `ALTER ROLE` made a no-op ->
-    `test_the_start_sets_the_app_roles_password_once_and_then_leaves_it`;
-  - the reading ignoring a superuser ->
-    `test_a_superuser_reads_as_bypassed_and_says_so`;
-  - the grant and org-creation mutations are in the next entry.
-- **Teardown:** compose bind paths unchanged, live's containers
-  unchanged, both clones removed, nothing root-owned left.
-
-### The app reaches MinIO as root ✅ DONE (2026-11-23, bench-verified; branch `storage-scoped-account`) -- queued 2026-11-18 (the brief's finding)
-
-**The defect.** `WINGRC_STORAGE_ACCESS_KEY`/`SECRET_KEY` hold the same
-values as `MINIO_ROOT_USER`/`PASSWORD`, on live and in every install the
-guide describes. The IAM store holds no service account (read 2026-11-17
-and 2026-11-18), so the app has never had a scoped identity. The rotation
-(#108, live 2026-11-18) changed the password, not that. So a compromise
-of the backend or worker, or a leak of their environment, is root on the
-object store: MinIO's admin API, users, policies and every bucket, not
-only the evidence bucket the app needs. The storage host's GET-only limit
-keeps admin writes off nginx, but the backend reaches `minio:9000`
-directly.
-
-**Why the app holds root: it provisions its own storage.** `storage.py`'s
-`_ensure_bucket` creates the bucket when the app starts and finds none.
-An app that provisions at startup needs, at runtime, a permission it has
-no use for afterwards, and root is the shortest path to it. So this is
-the cause, not a detail of the fix (the brief, 2026-11-18; my first
-version of this entry called it a complication).
-
-**The fix is two steps, in this order.**
-1. **Move bucket creation out of the app's startup** into a provisioning
-   step that holds root: `deploy/generate-env.sh`'s path, a compose init
-   service, or a documented first-run command (which one, the slice
-   decides). The same step makes the app's account. At startup the app
-   checks that the bucket exists and refuses clearly when it doesn't; it
-   never creates it.
-2. **Then give the app a service account confined to the one bucket**
-   (`s3:ListBucket` on it; `s3:GetObject`, `s3:PutObject` and
-   `s3:DeleteObject` on its objects). The app's keys become that
-   account's. Root is kept for administration only, and stays in `.env`
-   only because MinIO's container reads it there.
-
-Swap the credential without step 1 and root comes back the first time
-someone deploys fresh: the new install's app cannot create its bucket,
-and the easy repair is to hand it root again.
-
-**The general shape: a privilege that exists because of a convenience at
-startup, not a decision.** This is the second. The first was compose's
-default Fernet key (item 1 of the compose entry): a dev convenience that
-made `crypto.py`'s fail-closed guard unreachable. Both were set up so a
-first start just works, and both left a permission or a key that nobody
-chose for production. When reviewing anything that runs at startup, ask
-what it needs that the running app does not.
-
-To settle in the slice, by reading the code, not from this list:
-- **Every storage caller's actions:** snapshots, restore (into an empty
-  bucket), the restore test's throwaway stack, the vendor-document and logo
-  presigning (a presigned URL carries the signer's rights, so logos and
-  vendor documents are then signed by the scoped account).
-- **How a deployment moves:** make the account with root, set the app's
-  keys, recreate `backend` and `worker` (not `minio`), check old app keys
-  refused. Its rotation then never touches root. It goes in `docs/deployment.md`'s
-  "Moving off a default credential", with the reads already there.
-- **Tests and mutations:**
-  - a bench run where the app's account is refused an admin call and
-    another bucket, and the snapshot and restore test still pass;
-  - a fresh install through the provisioning step comes up with no root
-    in the app's environment;
-  - the app started against a missing bucket refuses rather than creates.
-    Mutation: put `create_bucket` back, and that test goes red.
-
-Not this slice's scope (#108 or #109); its own small entry, by the
-brief's instruction.
-
-**What was built (2026-11-23).**
-
-**The cause was one line.** `MinIOClient.__init__` ended with
-`self._ensure_bucket()`: a head of the bucket, then a create on *any*
-error. Every construction of the client asserted the right to create a
-bucket. No scoped account can be granted that, so the only credential
-the code could start with was root. The bare `except Exception` also
-meant that a scoped account, if given today's code, would have reported
-`CreateBucket AccessDenied` for a call the operator never made.
-- **Now:** the constructor makes no call at all.
-- **`check_bucket`** answers three ways: a missing bucket by name, an
-  unreadable one as `GetObject: AccessDenied`, and an unreachable store
-  by error class. It never creates the bucket.
-- **The start runs it** (`backend/start.sh` step 3) and refuses to serve
-  without the bucket, naming the provisioning step.
-
-**The policy, derived from `storage.py` method by method** (it lives in
-`app/storage_access.py`'s docstring; `tests/test_storage_access.py`
-fails when a method is added to `MinIOClient` without a line there).
-Every action is on `arn:aws:s3:::<bucket>/*` and nothing else:
-- `upload_file`: `s3:PutObject`.
-- `presigned_url`: `s3:GetObject`. The signing is local, but the
-  browser's GET carries the signer's rights. That covers the logo and
-  vendor documents.
-- `delete_file`: `s3:DeleteObject`.
-- `get_bytes`, `stream_bytes`, `open_object`: `s3:GetObject`.
-- `check_bucket`: `s3:GetObject`, of a key nothing writes. Measured on
-  MinIO 2025-09-07: without `s3:ListBucket`, a missing key answers
-  `NoSuchKey` and a missing bucket answers `NoSuchBucket`. So the check
-  needs only what reads need, while `head_bucket` would have needed
-  `ListBucket`.
-- `list_objects`, `bucket`: `snapshots.py` only. Create, the restore's
-  empty-bucket check and verify all list the bucket. So `s3:ListBucket`
-  is **not** the serving account's: snapshots run in `provision`, as
-  root. The worker's review-cycle records use `upload_file`, which is
-  covered.
-
-**The provisioning step's shape: one compose service, `provision`.** It
-uses the backend's image, `restart: "no"`, and runs
-`python -m app.provision`. It is the only service with
-`x-provision-env`, which is the app's environment with MinIO's root in
-place of the app's storage keys. It runs, creates the bucket if missing,
-writes the `wingrc-app` policy, creates or updates the app's account from
-`.env`, attaches the policy, reads the account back and fails unless it
-is scoped. Then it exits.
-- **On a fresh `docker compose up`:** the backend has
-  `depends_on: provision: condition: service_completed_successfully`, so
-  it runs first.
-- **On a deploy:** `deploy.sh` runs it explicitly, because
-  `up --no-deps` skips dependencies. A provisioning failure stops the
-  deploy before any container is recreated.
-- **Snapshots:** `snapshot.sh` runs in it, and so do `restore-test.sh`'s
-  restore and verify, after provisioning the throwaway stack.
-
-Rejected:
-- **An entrypoint phase of the backend:** the serving container would
-  hold root for its whole life, which is the defect.
-- **A documented command:** owed after every restore and every fresh
-  install, so it gets skipped.
-- **A separate MinIO-only container** (`minio/mc`): the database could
-  not join it, and Jarrod's point was not to do this twice.
-
-**What the database owner's URL needs to join it.** This slice did not
-move it; #142 found the three readers that block the move:
-- **Snapshots** through `docker compose run backend`: done here. They
-  now run in `provision`, which already carries the backend's
-  environment, owner URL included.
-- **The CLI owner override:** becomes
-  `docker compose run --rm --no-deps provision wingrc ...`, the same
-  container.
-- **Migrations and `app_role` at start:** become steps of
-  `app.provision`, before the bucket step, with `depends_on: db`
-  added.
-
-Then `WINGRC_MIGRATION_DATABASE_URL` moves from `x-backend-env` to
-`x-provision-env`. No serving container holds it after that, and
-`backend/start.sh` checks the schema head instead of migrating.
-`app/provision.py`'s docstring says the same.
-
-**`/health`'s `storage_account`.** It is read with MinIO's `accountinfo`,
-which any account may call about itself, through a plain SigV4-signed
-GET (`storage_access.read_account_info`). So the serving process never
-imports the `minio` SDK, whose admin calls need argon2 and pycryptodome.
-- **Fields:** `actions`, `administers`, `beyond_the_app`, `missing`, and
-  `access`.
-- **`access`** is one of: `scoped`; `unscoped: the app's storage account
-  administers the object store (MinIO's root, or an admin policy) ...`;
-  `unscoped: ... granted more than it uses: <action on resource>`;
-  `incomplete: ... lacks <action>`.
-- **What it never shows:** the account name. The access key is half a
-  credential, and `/health` is unauthenticated.
-- **How it is read:** at most every five minutes per process, and every
-  30 seconds while it reads `unknown`. It is reported, never a readiness
-  condition, like `database_role`.
-- **What root reads as:** on root, MinIO reports `admin:*`, `kms:*` and
-  `s3:*` (measured), and the reading says `administers`. That is the
-  case that has to raise the alarm, and it was tested on a real MinIO
-  (below).
-
-**The bucket race is closed, not fixed** (the item "Two first uploads
-into a fresh bucket race", which is now closed). There is no create left
-in the request path: provisioning creates the bucket once, before the
-app starts.
-- **A correction to that item:** it said `_ensure_bucket` ran "on every
-  request". `_build_client` is `lru_cache`d, so it ran once per process.
-- **Why the race was still real:** `lru_cache` does not lock, so the
-  first concurrent requests of a process could each build a client.
-  That is where the race lived.
-
-**An existing deployment keeps working:** its `.env` names root in the
-app's lines.
-- `provision` creates the bucket if needed, says "the app's storage
-  keys are MinIO's root, so no account was made", and exits 0.
-- `/health` then reads `unscoped: ... administers the object store`.
-- The move is `docs/deployment.md`, "Moving a deployment off MinIO's
-  root".
-- `generate-env.sh` now fills `WINGRC_STORAGE_ACCESS_KEY=wingrc-app`
-  and a random secret, instead of copying root's pair.
-
-**FIPS note.** The `minio` SDK encrypts admin payloads with argon2id and
-AES-GCM or ChaCha20, and it is used only in `provision`. A FIPS profile
-has to check what MinIO's FIPS build accepts there (`docs/fips.md`'s
-checklist).
-
-**Bench (2026-11-23, wl-util-1).** Two stacks were built from fresh
-clones by guide step 1:
-- **A**, a fresh install of the branch;
-- **B**, live's shape: `main` (`fe50dca`) on root, then this branch, then
-  the move.
-
-**MinIO's behaviour was measured first** on a throwaway container
-(2025-09-07 release), before any code depended on it. With a scoped
-account:
-- `CreateBucket`, `ListBucket`, `HeadBucket`, `ListBuckets`,
-  `DeleteBucket` and the other bucket were refused;
-- objects written under root were readable, and presigned GETs worked;
-- a missing key answered `NoSuchKey` and a missing bucket `NoSuchBucket`;
-- `accountinfo` worked for any account;
-- `user_add` on an existing account replaced its secret.
-
-**Stack A, the fresh install:**
-- **Each required variable emptied in turn:** compose named all nine.
-  Six are now named through `x-provision-env`, the first anchor that
-  reads them.
-- **`docker compose up` from empty volumes:** `provision` exited 0 with
-  "bucket 'evidence' created", "app account set; policy 'wingrc-app'
-  attached" and "the app's account reads scoped". The backend's start
-  read "bucket 'evidence' is there and readable", and `/health` read
-  `storage_account.access: scoped`, actions
-  `[s3:DeleteObject, s3:GetObject, s3:PutObject]`.
-- **Root's values** are not in the backend's environment (compared by
-  value, never printed).
-- **As the app's account:**
-  - `create_bucket`, `list_objects`, `ListBuckets`, `DeleteBucket`, and
-    reads and writes on a second bucket root made: all `AccessDenied`;
-  - upload, `get_bytes`, `stream_bytes`, `open_object`, presigned GET
-    and delete: all OK.
-- **The snapshot ran in `provision`:** 3 objects. The restore test then
-  provisioned the throwaway stack and restored and verified in
-  `provision`: verdict pass.
-- **A missing bucket** (root emptied and removed it, then the backend
-  restarted): the start refused with "The storage bucket 'evidence' does
-  not exist. The app does not create it; provisioning does: `docker
-  compose run --rm --no-deps provision` ...". `CreateBucket` appeared
-  zero times in the log. Provisioning again recreated the bucket, and
-  the backend came up healthy.
-- **Mutations, inside the container** (CLAUDE.md's rule), each red and
-  then all 23 tests green once undone:
-  - the constructor heads and creates again -> `test_constructing_the_client_makes_no_call`;
-  - the check creates a missing bucket -> `test_a_missing_bucket_..._never_created`;
-  - the verdict ignores admin actions -> `test_root_reads_unscoped_...`;
-  - the policy grants `ListBucket` -> `test_the_app_is_granted_three_object_actions_...`;
-  - provisioning creates on any head error -> `test_provisioning_raises_a_refusal_...`.
-- **Full suite** (audit coverage, floor 1500): 2317 passed, 64 skipped.
-  The five extra skips are the new compose tests, which skip inside the
-  image; all 21 compose tests pass against the checkout, as CI runs them.
-  Ruff is clean.
-- **Frontend** (unchanged by this slice): `tsc -b` and the build passed.
-  vitest passed 617 of 617 three times. A fourth run, the first, had one
-  failure I did not capture, and it has not recurred.
-
-**Stack B, live's move rehearsed:**
-- **At `main`:** `generate-env.sh` copied root into the app's keys, and
-  an object was written under root.
-- **This branch, deployed as `deploy.sh` does** (build, `provision`,
-  `up --no-deps`): `provision` said "the app's storage keys are MinIO's
-  root, so no account was made". `/health` read `unscoped: the app's
-  storage account administers the object store`, actions
-  `admin:*, kms:*, s3:*`. That is the alarm, on a real MinIO.
-- **The move, step by step as `docs/deployment.md` writes it:**
-  snapshot, keep `.env` (0600), empty the two lines, `generate-env.sh`
-  (it printed only the two names), provision ("reads scoped"), recreate
-  `backend` and `worker`. `/health` then read `scoped`.
-- **The object written under root at `main`:** `get_bytes`,
-  `stream_bytes` and presigned GET all returned it under the new
-  account. Upload and delete were OK; `create_bucket` and listing were
-  refused. Root's values are not in the app's environment. A snapshot
-  after the move ran in `provision`.
-- **The way back** (`.env` restored, recreate) read `unscoped` again.
-  **Forward again** read `scoped`: provisioning is idempotent, "policy
-  already attached".
-- **Found by B:** root's reading listed the app's three actions as
-  `missing`, because `s3:*` named none of them. `missing` now honours
-  wildcards, and the root test asserts `missing == []`.
-
-**Teardown:** both stacks' compose bind paths were unchanged, live's
-containers were unchanged, and the clones were removed, except for what
-the bench should not have left:
-- `/var/lib/wingrc-snapshots/wingrc_verify_s3a`: two snapshots of bench
-  data, written there because `snapshot.sh` reads `WINGRC_SNAPSHOT_DIR`
-  from the shell, not `.env`, and I had not exported it;
-- `/home/claude/bench/s3a/.bench/snapshots` and
-  `/home/claude/bench/s3b/.bench/snapshots`, which `snapshot.sh` hands to
-  the image's user (uid 10001, 0700) by design.
-
-All three need `sudo`; none was removed through docker. Since 2026-11-24
-that is one command, `sudo scripts/bench-cleanup.sh`, which covers them.
-
-**Bench C, 2026-11-24: snapshots restored, not just taken (Jarrod's
-question before the merge).** This slice moved snapshots into
-`provision` in the same change that alters the storage credentials, and
-a snapshot is what a failed deploy would be recovered from. Stack A's
-restore test had restored one snapshot taken by the new path. What had
-not been restored was the set this deploy would actually reach for:
-the one taken *before* it, by `main`'s path in `backend`, restored
-after it, by this branch's path. Stack C (`wingrc_verify_s3c`, a fresh
-clone set up by guide step 1) was built in live's shape: `main`
-(`c9e3828`) on root, two orgs whose logos were written under root. Six
-restores, every one passing:
-
-| # | Snapshot | Taken by | Restored by | Result |
-|---|---|---|---|---|
-| 1 | S1, before the deploy | `main`'s `snapshot.sh`, in `backend` | the branch's restore test | pass |
-| 2 | S2, after the deploy | the branch's, in `provision` | the branch's restore test | pass |
-| 3 | S1 | `main`'s | **the recovery procedure in place** (`docs/deployment.md`, "Recovering"): volumes wiped, `provision`, `snapshot-restore` and `snapshot-verify` in `provision`, backend started | pass; `/health` `unscoped` (root, as before the move); both logos read back matching |
-| 4 | S3, after the move | the branch's | restore test, then **recovery in place**, which re-provisions the scoped account from `.env` | pass; `/health` `scoped`; both logos match |
-| 5 | S1 again | `main`'s, before the deploy | **recovery in place into the moved deployment** | pass; `scoped`; both logos match |
-| 6 | S4, after rolling code back to `main` with `.env` restored | `main`'s | `main`'s restore test | pass |
-
-Each verify read: schema head, row counts (63 tables, 10 rows), the
-bytes of each object a row names, and the object set, all `PASS`.
-`SPRS` and `credentials` read `NOT RUN`: the stack had no assessment
-and no stored credential. Live's data has both, which is why the
-landing order now runs the restore test on live (below).
-
-**Rolling the code back to `main` after the move:** with `.env` still
-moved, `main`'s backend started and `/health` read healthy. That is a
-trap, read from `main`'s code and not measured: `main` builds its
-storage client on first use and `_ensure_bucket` then calls
-`create_bucket`, which the scoped account is refused. So every upload,
-download and logo would fail behind a healthy `/health`, and `main`'s
-`snapshot.sh`, which lists the bucket from `backend`, would fail too.
-With `.env` restored first (the guide's way back), `main` served both
-logos, and its snapshot restored (row 6). `docs/deployment.md`'s way
-back now says to restore `.env` before any code rollback.
-
-The teardown left one thing: Stack C's `.bench/snapshots`, uid 10001,
-which `scripts/bench-cleanup.sh` covers (`docs/bench-stack-verification.md`,
-"After a bench cycle").
-
-**Live:** the deploy and the move are separate steps, each with its own
-snapshot. **Between them, the restore test runs on live** twice: on the
-snapshot taken before the deploy (by `main`'s path), and on one taken
-just after it by `provision`. Both pass before the move begins. That is
-the backstop proven on live's own data, SPRS and credentials included,
-before the change that may need it.
-
-**The deploy, 2026-11-25 (UTC), `ce947d1`** (#146, with #144 and #145),
-from `fe50dca`:
-- **01:33, the pre-deploy snapshot**, by `main`'s `snapshot.sh` in
-  `backend`: `20261125T013317Z`, 63 tables, 6224 rows, 35 objects,
-  14,262,636 bytes. 14 kept; `20261119T161156Z` rotated out.
-- **01:34, deployed.** `provision` printed "bucket 'evidence' exists"
-  and "the app's storage keys are MinIO's root, so no account was made".
-  `/health`: `status` `ok`, all three components on `ce947d1`,
-  `storage_account.access` `unscoped: … administers the object store`,
-  `administers` true, `actions` `admin:*`, `kms:*`, `s3:*`. The gate
-  passed it on its second try (the first: worker `unknown`), as decided.
-  Record: `~claude/wingrc-deploys/20261125T013411Z-ce947d143a81`.
-- **01:34, restore test of the pre-deploy snapshot** by this branch's
-  path: schema, row counts (63 tables, 6224 rows), SPRS (3 assessments),
-  object bytes (23 keys a row names; 12 objects no row names, the same
-  count as 2026-11-03's open read, not compared key by key), object set (35), credentials (3, key label
-  `prod-wl-util-1-2026-09-11`), all `PASS`; verdict pass.
-- **01:34, a snapshot through `provision`**: `20261125T013456Z`, the
-  same counts and bytes; `20261119T211704Z` rotated out. **01:35, its
-  restore test**: the same six `PASS` lines; verdict pass.
-
-**The move, 2026-11-25.** Live now reaches MinIO as its own account.
-Two things went wrong in the written procedure first, and Jarrod caught
-both before anything restarted.
-- **The backup's name was not ignored by git.** Step 2 said
-  `cp -p .env .env.pre-storage-account`. `.gitignore` had `.env.*.bak`
-  and `.env.bak`, and its comment said they were there for exactly this
-  kind of file, so the intent was right and the name missed it. Run as
-  written, it would have left live's MinIO root pair, the database
-  owner's password and the Fernet key in an untracked file in a public
-  repo's working tree. Jarrod checked the name with `git check-ignore`,
-  which printed nothing, and used `.env.pre-storage-account.bak`.
-  `.gitignore` now ignores `.env.*` except `.env.example`, and
-  `tests/test_env_names_ignored.py` runs `git check-ignore` over every
-  `.env` name and every `cp .env` target in tracked files.
-- **`generate-env.sh` filled three secrets, not the two the step named.**
-  Run with no arguments, it filled every empty secret it knew, and live's
-  `.env` had no `WINGRC_APP_DB_PASSWORD` line at all, because live sets
-  `WINGRC_DATABASE_URL` outright. It printed
-  `filled: WINGRC_APP_DB_PASSWORD WINGRC_STORAGE_ACCESS_KEY
-  WINGRC_STORAGE_SECRET_KEY`, and the step had said "it prints only the
-  two names", so Jarrod stopped. `docs/deployment.md`'s "Serving as the app role"
-  had already said the script "would add an unused
-  `WINGRC_APP_DB_PASSWORD`" on a deployment like live's; the move's
-  procedure did not carry it. **Nothing read the new value**, checked
-  before any restart without printing one: compose's resolved
-  `WINGRC_DATABASE_URL` was identical to the running backend's and the
-  worker's, and did not contain it. `app_role.py` takes the password
-  from that URL and changes it only when the URL cannot connect.
-  **Recovery, line by line:** Claude first said to blank the line, on the
-  premise that it had been empty; a names-only diff against the backup
-  showed it had been absent, so the line was deleted instead. Then the
-  diff showed only the two storage keys. **`generate-env.sh` now requires
-  the names it fills** (`--fresh` for all of them, refused on an `.env`
-  that has any) and prints what it will fill, absent or empty, before it
-  writes; `--dry-run` stops there (`tests/test_generate_env.py`, which
-  has live's `.env` at the move in shape).
-- **What caught the second was a line saying what the step prints.**
-  Both guides now say every step that changes something says what it
-  prints, and to stop when the output differs.
-
-Then the steps as written, each checked by Claude on the host rather
-than from a pasted result:
-- **18:38 UTC, snapshot** `20261125T183848Z`: 63 tables, 6244 rows, 35
-  objects (the restore-tested set of 01:34 was 17 hours old).
-- **`provision`:** "bucket 'evidence' exists", "app account set; policy
-  'wingrc-app' attached", "the app's account reads scoped".
-- **`docker compose up -d --no-deps backend worker`:** backend healthy;
-  its start logged "wingrc_app authenticates: nothing set" and "bucket
-  'evidence' is there and readable". `minio` and `nginx` not touched.
-- **Checks, by name only:** `/health` `status` `ok`, all three on
-  `ce947d1`, `storage_account.access` `scoped`, actions `s3:DeleteObject`,
-  `s3:GetObject`, `s3:PutObject`, `administers` false. The oldest
-  evidence object a row names (2026-09-09, written under root) read back
-  as the app's account: 228,666 bytes, SHA-256 matching the row's.
-  Root's password is in no variable of the backend or the worker, and
-  neither app key equals root's. Root's user is a six-character name,
-  not a secret; a first substring check flagged every variable that
-  contains it (URLs, and the app's key `wingrc-app`), and was re-run
-  comparing the password and exact values.
-
-The live walk is in #146's body. **`.env.pre-storage-account.bak` is
-deleted when that walk passes** (Jarrod, 2026-11-25). **Walked
-2026-12-01.** Only what was checked is listed.
-- **Reported by Jarrod:** the org logo displays (the presigned path,
-  signed by the new account).
-- **Read from live's nginx log:**
-  - an evidence object stored 2026-11-19, before the move, downloaded:
-    200, 4,221,913 bytes, at 20:21:19 UTC;
-  - a file uploaded in the walk at 20:21:43 downloaded at 20:21:53: 200,
-    536,465 bytes;
-  - the logo request reached the storage host at 20:44:47: 200, 59,302
-    bytes. The SPA's `index.html` is 391 bytes, so this was the image,
-    not a fallback. The object dates from 2026-07-11.
-
-Whether the uploaded file was deleted, and the `/health` step, are not
-recorded. Jarrod accepted the walk as passed. The copy was deleted the
-same day, confirmed absent on the host, and the rotation followed. Until then it is
-the way back. It is not kept "until someone removes it": every item this
-project has left to intent is still on the host.
-
-**Rotating MinIO's root password after the move (2026-11-25).** Root's
-password was in the backend's and worker's environment from install
-until the move, so it is the most exposed secret on the host, and
-nothing serving requests needs it now. Jarrod asked for it to be rotated.
-- **Order: after `.env.pre-storage-account.bak` is deleted, not before.**
-  The copy holds the old root password. After a rotation, its way back
-  would restore a password MinIO refuses, so rotating first would leave
-  the walk without a working way back. The walk is the same day, so the
-  wait is hours.
-- **What could break, and the bench that answered it.** Since the move,
-  MinIO's IAM store holds a user (`wingrc-app`) and its policy. On
-  2026-11-18 it held only its format file, so that rotation never tested
-  them. MinIO's documentation says to keep the root user and change only
-  the password. On wl-util-1, in a throwaway container of live's image
-  (`14cea493d9a3`, `RELEASE.2025-09-07`) on its own volume:
-  - created a bucket, the policy and the user, as live's provision does,
-    and the user wrote an object;
-  - recreated with a new root password on the same volume.
-
-  After the recreate:
-  - the old password was refused and the new one accepted;
-  - the user and its attached policy were there;
-  - the object written before read back with the same SHA-256;
-  - the user wrote and deleted, and listing was refused, as the policy
-    says.
-
-  My first run reported the write refused. The test object had lived in
-  the removed container's `/tmp`, so the run had no file to write;
-  recreated, the write was accepted. Container and volume were removed
-  (counted: 0 and 0).
-- **No `.env` copy for the names-only check.** The move compared `.env`
-  with its backup; for a rotation that backup would itself be a second
-  live copy of the new credentials. `deploy/env-diff.sh SERVICE...`
-  instead compares compose's resolved environment with each running
-  container's and prints names only.
-  - On live, read-only: `no change` for `backend`, `worker`, `minio` and
-    `nginx`.
-  - With `MINIO_ROOT_PASSWORD` overridden in the shell, only
-    `minio: MINIO_ROOT_PASSWORD`. That also shows neither app container
-    holds root's password.
-  - With `WINGRC_STORAGE_SECRET_KEY` overridden: `backend:` that name.
-  - The step that shows the old password refused passes it to
-    `docker compose exec -e` by name, from the shell, never on a command
-    line. Checked on live with the current password (accepted), a wrong
-    one (refused) and the name unset (refused).
-- **The procedure** is `docs/deployment.md`, "MinIO's root password",
-  with each step's output. `minio` and `nginx` are recreated by hand,
-  which `deploy.sh` cannot do. That is the hand step 2026-11-18 also
-  needed, and `deploy.sh`'s named-service recreate is still not built.
-
-**The rotation, run 2026-12-01** (`docs/deployment.md`, "MinIO's root
-password"). One detached script held the old password in its own
-environment, and was passed to docker only by name. It ran steps 1-2,
-waited for Jarrod's step 3, then ran steps 4-6, gated as follows. Nothing
-printed a value; the record is
-`~claude/wingrc-deploys/20261201-minio-root-rotation/`.
-- **Before:**
-  - `storage_account` read `scoped`;
-  - `env-diff` read `no change` on all four services;
-  - snapshot `20261201T204854Z` (63 tables, 6,572 rows, 36 objects);
-  - MinIO accepted the old password.
-- **Step 3 (Jarrod):** `would fill: MINIO_ROOT_PASSWORD (empty)` then
-  `filled: MINIO_ROOT_PASSWORD`, and nothing else. `.env` was
-  `wladmin:wladmin 640` afterwards.
-- **Step 4, the gate:** `env-diff` printed exactly `backend: no change`,
-  `worker: no change`, `minio: MINIO_ROOT_PASSWORD` and `nginx: no
-  change`. The script compared those four lines byte for byte before
-  any recreate.
-- **Step 5:** `minio` and `nginx` were recreated, on MinIO image
-  `14cea493d9a3` both before and after. Provision ended `the app's
-  account reads scoped`.
-- **Step 6:**
-  - `env-diff` read `no change` for all four;
-  - the old password was **refused**;
-  - `/health` through nginx read `ok`, `storage: ok`, `scoped`, with the
-    three object actions;
-  - `restore-test.sh 20261201T204854Z` gave `verdict:  pass`. That set
-    was taken under the old password and restored under the new one.
-- **Jarrod's checks, read back from nginx's access log (22:59-23:00Z):**
-  - **The logo:** the org profile's presigned logo URL was answered 200
-    with 59,302 bytes. The request's path is a bucket key, which only
-    the storage host's server block proxies to MinIO (the app host would
-    answer it with the 391-byte `index.html`).
-  - **Evidence downloads:** three `…/evidence/{id}/download` requests,
-    each 200, with 629,031, 536,465 and 1,686 bytes. The backend reads
-    each object with the app's account. All three objects predate the
-    rotation. Two also predate the storage-account move: one is dated
-    2026-10-05 and one 2026-11-17. The third is dated 2026-12-01 20:21Z,
-    which is before the snapshot.
-- **Closed 2026-12-01.** This was the last default or shared credential
-  the project had listed. The others, each retired earlier, were:
-  - the auth-flow secret;
-  - compose's default credentials;
-  - the database owner serving requests;
-  - the app's use of MinIO root, replaced by its own account.
-
-**Left on the host, each with the condition that removes it**
-(2026-11-25):
-
-| Item | Removed when | By |
-|---|---|---|
-| `.env.pre-storage-account.bak` | #146's walk passes. **Removed 2026-12-01** (walk passed; confirmed absent on the host) | Jarrod |
-| MinIO root's old password | the rotation above, right after the copy is deleted. **Rotated 2026-12-01** (above) | Claude runs, Jarrod's `.env` edit |
-| `.env.pre-cutover.bak` | the rotation's checks pass (Jarrod, 2026-12-01). The September cutover's way back, never used. It held a second plaintext copy of the live `WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, a pre-cutover `WINGRC_DATABASE_URL` matching neither of live's URLs, and no MinIO root password (compared by hash, names only). **Removed 2026-12-01** (`claude:wladmin 600`, 929 bytes, dated 2026-09-29; confirmed absent) | Claude |
-| Bench stacks and directories on wl-util-1 | `scripts/bench-cleanup.sh`: the dry run and the real run, both with sudo | Jarrod |
-| The snapshot line in root's crontab | moved to wladmin's (decided 2026-11-18, not done). Done when `/home/wladmin/wingrc-snapshots.log` gets a 03:17 run and root's log gets no new one. It did not exist on 2026-11-25 | Jarrod (root) |
-
 ### Credential material on wl-util-1: one sweep, 2026-12-01 (Jarrod)
+
+**Open (2026-12-03):** one row, wladmin's `.docker` and `.ssh`, Jarrod's to look at. Every other row is closed.
 
 **Why.** `.env.pre-cutover.bak` had sat on the host since 2026-09-29,
 holding a second plaintext copy of the live Fernet key, and nobody
@@ -16573,6 +19240,8 @@ Claude Code history, readable at 664.
 
 ### bench-cleanup's dry run reported what it could see, not what the run would do -- found 2026-12-02 (Jarrod), branch `bench-cleanup-dry-run`
 
+**Open (2026-12-03):** merged as #157 and deployed 2026-12-03 with #159. Jarrod's walk of #157 is not done.
+
 **What happened.** The bench guide told the operator to run
 `scripts/bench-cleanup.sh --dry-run` without sudo, "no sudo needed".
 Jarrod did, as wladmin, and it printed "1 to act on, 0 skipped". He
@@ -16627,137 +19296,6 @@ volumes. It covered neither, and it is corrected. It also missed three
 anonymous volumes `claude` itself left on 2026-12-01 (`conv_test_pg`,
 removed without `-v`), now listed. That is the leak the bench guide
 already warns about, made again while checking a guide.
-
-### A deployment that stays on root is told only by /health -- recorded 2026-11-24 (Jarrod's question on #146)
-
-**What it does today.** `storage_account: unscoped` is reported, and
-never a readiness condition:
-- `/health`'s `status` stays `ok` and the HTTP status 200;
-- `deploy/health-gate.sh` reads the top-level `status` and the
-  components, so the deploy passes. `tests/test_health_gate.py` holds a
-  body with the storage account unscoped, the database role bypassing
-  RLS and the breached-password list missing, and the gate passes it.
-
-**Why not a readiness condition.** A restart fixes none of the three,
-and a failing `/health` restarts the container in a loop. And a gate
-that refused an unscoped account would refuse live's deploy of #146
-itself, which has to land before live can move.
-
-**Who is told, then, and it is not enough.** Three places, all read
-only by whoever runs a deploy, at the moment of the deploy:
-- `provision` prints "the app's storage keys are MinIO's root, so no
-  account was made", on every deploy;
-- `deploy.sh` prints the `/health` body before "deployed";
-- the backend's start log.
-
-Nobody else is ever told: not msp_admin, and nobody between deploys. A
-deployment that stays on root forever says so in a JSON body and a log
-line, which is the failure this slice set out to end. The
-breached-password list is the same shape. When it is missing, an error
-line goes in the start log and a field in `/health`, and nothing else.
-`database_role` is the third.
-
-**Proposed, as the next slice after the move:** the snapshot banner's
-path (`SnapshotBanner.tsx`), which exists for the same reason, since
-`/health` is read only at a deploy:
-- one msp_admin-only answer listing the deployment's standing problems,
-  each in the banner's words: who acts, and the operator's page. They
-  are the storage account not `scoped` (or `unknown`), the database
-  role not `enforced`, and the breached-password list missing;
-- a banner on every screen until they clear;
-- `deploy.sh` closes with one `WARNING:` line per problem after
-  "deployed", so the deploy record shows them by name, not only inside
-  a printed body.
-
-Not built in #146, so that what Jarrod reviewed is what merges. On live
-it would fire only between the deploy and the move.
-
-**Built 2026-11-25 (branch `health-storage-probe`), with Jarrod's
-answers to the design.**
-- **The probe.** `/health`'s `storage` is the start's bucket check, made
-  as the app's account: a GET of a never-written key, where `NoSuchKey`
-  means the keys sign, the bucket exists and reads are granted.
-  - It is bounded to 2 s and one attempt, and cached 15 s. botocore's
-    defaults are 60 s connect and read with retries, and `/health`
-    holds a threadpool token while it waits. 2 s, not 3, because
-    `deploy.sh` asks with `curl --max-time 3` and the image's
-    HEALTHCHECK times out at 3 s: a slower probe would come back as no
-    body, and the gate's refusal would lose the reason. For the same
-    reason a failed probe skips the account reading (its own 5 s
-    timeout), which then reads `unknown`, never a second line.
-  - The first version set `max_attempts: 1`. botocore reads that as one
-    retry on top of the first try, two attempts in all, and the test
-    reading the client's config caught it (`total_max_attempts: 1`).
-  - **A failure sets `status` to `error` and keeps HTTP 200** (Jarrod: a
-    restart fixes nothing about unreachable storage and would take down
-    a backend still serving everything else). It is the one deployment
-    reading that gates a deploy. The docstring and the guide say what
-    follows: every consumer parses the body, and an uptime monitor that
-    checks for a 200 reports no storage as up.
-- **`deployment_checks.warnings()`** decides what is wrong and fixable.
-  `/health`'s `warnings`, msp_admin's banner
-  (`GET /admin/scheduled-jobs/deployment-warnings`, `DeploymentBanner.tsx`)
-  and `deploy.sh`'s `WARNING:` lines (`deploy/health-warnings.sh`, after
-  the gate accepts, kept in the record) read that one function.
-- **What this entry proposed, changed by Jarrod:** `unknown` is not a
-  line. A store that is not MinIO can never answer the account check, so
-  the line would never clear on a correct configuration. It stays a
-  `/health` field. **The banner's invariant is absolute:** if it shows,
-  something is wrong and someone can fix it. CLAUDE.md's "Banners" now
-  writes the rule down for all three banners: msp_admin only (its own
-  `BANNER_ROLES`, so widening Scheduled Jobs cannot widen it), every
-  screen, not dismissible, recomputed on load and hourly. consultant_admin
-  and c3pao_assessor are excluded by decision: these are facts about the
-  MSP's hosting, not the customer's compliance posture.
-- **What live will show from the deploy: one line,** the breached-password
-  list. It has never shipped ("The bundled breached-password list does not
-  exist"). It is wrong and fixable, by a release rather than the operator,
-  and the line says so. It clears only when a list ships, so the banner's
-  own argument, that a line nobody clears teaches people to ignore the
-  banner, makes shipping the list the next slice.
-  **Superseded before the deploy (Jarrod, 2026-11-27): the list is not a
-  banner line.** By the rule, it does not qualify: the operator cannot
-  fix it, and their only move is turning `pwned_passwords_check` off,
-  disabling a control to clear a warning. It stays in `/health` and in
-  `deploy.sh`'s `WARNING:` lines, where the reader is the operator when
-  they could act. `deployment_checks.banner_warnings` drops
-  `NOT_FOR_BANNER`, and CLAUDE.md's rule now says a line is something
-  the operator can fix, not something only a release fixes or the
-  operator clears by disabling a control. Live's banner is empty on day
-  one, which is the true state.
-  **Walked 2026-12-01 (Jarrod), on #152's deploy (`105819f`).** As
-  msp_admin there was no banner, and the endpoint answered
-  `{"warnings":[]}`. As Test Customer there was no banner, and the
-  endpoint answered `{"detail":"Requires one of: msp_admin"}`. That is
-  the 403's body: the browser shows the body, not the status code.
-  Live's nginx access log has that request at 20:19:09 UTC as 403, after
-  200s for msp_admin. **Reported by Jarrod:** signed in as both, he saw
-  the banner absent and the endpoint's answers above. The optional
-  breached-password change is not recorded as checked.
-- **Bench, 2026-11-26 01:28 to 01:37 UTC, wl-util-1** (`0eb7429`, project
-  `wingrc_verify_hsp`). Each `/health` call was timed from inside the
-  backend:
-  - **Storage working:** 200, `storage` `ok`, account `scoped`, 0.02 s.
-    One warning, `breached_password_list`, which `health-warnings.sh`
-    printed as its one `WARNING:` line.
-  - **MinIO stopped,** so its name no longer resolves: 200, `status`
-    `error`, `storage` `failed: ... (EndpointConnectionError)`, 0.02 s.
-    The account read `unknown: not read` and was not a second warning.
-    The gate refused with `status error: ...; storage failed: ...`, and
-    `health-warnings.sh` printed both lines.
-  - **MinIO started again:** back to `ok` once the 15 s cache ran out.
-  - **MinIO paused,** so it accepts the connection and never answers:
-    2.02 s, `failed: ... (ReadTimeoutError)`. That is the read bound,
-    under the 3 s that `deploy.sh`'s curl and the HEALTHCHECK allow.
-  - **Mutation, made in the container** (`storage.py`'s bound disabled,
-    then a restart, which keeps the container's files): the same paused
-    MinIO held `/health` past the caller's 60 s timeout. Restored and
-    restarted: `ok`, 0.03 s.
-  - **Full backend suite against a database:** 2344 passed. ruff clean.
-  - **Frontend:** vitest 59 files and 624 tests passed on the first run
-    after the install; the build passed.
-  - **Teardown:** no bind path or volume left behind. Live's five
-    containers were unchanged before and after.
 
 ### Live cannot say who signed in from where -- recorded 2026-11-17; urgent the day there are two users
 
@@ -17028,642 +19566,6 @@ denied". Two different operations is a second data point for whatever
 is doing it. It points the same way as the clone-outside-`C:\dev` test
 above, and gives that clone one more thing to watch for: a lock left
 behind with no git process running.
-
-### X. Publishing a document attaches it as evidence unchosen -- a hard-rule violation, live ✅ BUILT (2026-10-18)
-
-**Built as the Done entry "Item X: a published document is offered, and a
-person attaches it".** That entry records what the slice decided. The text
-below is the spec as written, kept as it was. One change from it: a
-migration was needed after all (0069, `published_objective_ids`).
-
-**Found in L.4 (2026-10-17).** This is not an inconsistency between two
-designs. It breaks two of CLAUDE.md's product invariants: candidates are
-offered and a person attaches them, and today's state never rewrites
-yesterday's record. `routers/documents.py`'s `publish_document` does two
-things nobody chooses:
-
-1. **Publish attaches.** It links the new version's Evidence row to every
-   tagged objective in every `in_progress` assessment in the org. No one
-   is offered the document; it is simply there.
-2. **Republish moves the evidence forward.** It archives every live link
-   on the superseded version's Evidence and attaches the new one in its
-   place. What an objective's evidence says changes because someone
-   approved a document, not because anyone looked at that objective. That
-   is a silent drift, and it is live in the document path today.
-
-It does not touch `control_state.status` (the docstring says so and that
-holds), so no objective is marked met. What it moves is the evidence an
-engineer and an assessor read when they decide one, and the bundle's
-manifest and implementation page follow it.
-
-**The slice:** documents get L.4's shape.
-- A published version is *offered* on its tagged objectives, and a person
-  attaches it.
-- A republish leaves existing links on the version they name, and says so
-  ("Document version 3 is approved. This evidence stays on version 2 until
-  someone moves it forward.").
-- Moving forward is a deliberate act per objective: a new link, and the
-  old one archived.
-- Audited the way `evidence.list_link` / `list_move_forward` are.
-
-`list_evidence.py` and `ObjectiveLists.tsx` are the pattern. Whether to
-generalise them or write a document twin is decided in the slice, by
-counting what the two share.
-
-**Probably no migration.** Each published version already has its own
-Evidence row naming it (`source_document_version_id`), so publish keeps
-creating that row and stops linking it.
-
-**Decisions the slice has to make and record:**
-- **A superseded document is not like an older list version.** A list's v2
-  was true when it was linked. A superseded policy is no longer in force.
-  So the drift notice for a document should probably be stronger: flagged
-  as superseded in the manifest and the bundle, not just "a newer version
-  exists". It still moves only when a person moves it.
-- **Links already on live.** Every link publish has made so far was made
-  unchosen. Count them first:
-  `SELECT count(*) FROM evidence_state_link l JOIN evidence e ON e.id = l.evidence_id WHERE e.source_document_version_id IS NOT NULL`,
-  split by archived and live. My recommendation is to leave the live ones
-  where they are. Removing them would be its own silent move. The drift
-  notice then shows wherever they now trail. Re-offering them would be the
-  alternative.
-- **Tests that assert the current behaviour**
-  (`test_republish_supersedes_prior_version_and_archives_…` and the
-  publish-links tests). The scenario is still reachable but its outcome
-  changes, so update the assertion and write down why. Do not delete them.
-- **Review-cycle closing attaches too.** `review_cycles.py`'s `close_cycle`
-  links the attestation to every mapped control state. Check it against
-  the same rule in the slice and record the answer. My read: it is
-  different in kind. Closing the cycle is the person's act that produces
-  the attestation for exactly those objectives, and no earlier link is
-  moved. But that is to be said in the slice, not assumed here.
-
-**Size:** smaller than L.4. The link model, drift wording and UI pattern
-already exist. No migration expected and no bundle-layout change beyond
-the superseded flag. Backend: publish/republish, four routes, the
-`publish_document` tests rewritten. Frontend: documents on the objective
-beside lists. One slice, bench-verified like L.4, with the live link count
-taken before the deploy.
-
-### X.1. Documents get a tag editor, and a tag a link rests on cannot be removed ✅ BUILT (2026-10-18)
-
-**Built as the Done entry "Item X.1: documents get a tag editor, and a tag
-a link rests on cannot be removed".** That entry records what the slice
-decided. The text below is the spec as written, kept as it was. Changes
-from it:
-- **Practice keys expand.** A typed practice key expands to its
-  objectives.
-- **The removal check answers in fields.** It returns `reason` and
-  `links` rather than `blocked_by`, and the list's check changed the same
-  way.
-- **The roles are three.** They are `DEFINE_ROLES`, which includes
-  `msp_engineer`.
-
-**Why together.** Item X makes a published document an offered candidate
-on its tagged objectives, but no screen tags a document. `api.ts` has the
-two calls and no component uses them, and live has 0
-`document_objective_tag` rows. Without an editor, X ships dormant: a
-feature reachable only by API. The refusal on its own would be a second
-slice reachable only by API. The editor is what makes X usable, and the
-refusal is the rule it must obey from its first day. Neither is worth
-shipping alone.
-
-**The refusal is L.4's `tag_removal_blockers` rule, for documents.** It
-matters more after X than before. The links are a person's deliberate
-act now, so removing the tag silently narrows what a chosen link rests
-on. Today the link survives, and the objective shows "it is no longer
-tagged with this objective". The record of why it is there goes.
-
-**The slice:**
-- **Backend:**
-  - `DocumentDetailOut` carries `tagged_objectives` as
-    `{objective_id, control_key, objective_key, text}`. Today
-    `tagged_objective_ids` is bare ids, which no screen can show.
-  - `POST …/objective-tags` also accepts `objective_key`
-    (`"AC.L2-3.1.1[a]"`), resolved against the catalog. It is refused when
-    the key matches nothing, or more than one framework.
-  - `document_evidence.tag_removal_blockers(document_id, objective_id)`
-    returns the live links from any version of the document onto that
-    objective, in any assessment.
-  - `DELETE …/objective-tags/{objective_id}` refuses with 409 and
-    `blocked_by`, as `list_definitions` does.
-  - `GET …/objective-tags/{objective_id}/removal` runs the DELETE's own
-    checks (L.10).
-- **Frontend:** a *Tagged objectives* block on the document's Edit/Read
-  tab. Each tag is shown as `AC.L2-3.1.1[a]` plus its text, with a remove
-  control. It works like the list library's tag input: type the objective
-  key, then Add. Removing asks the server first and says what it found,
-  in L.10's dialog form, with no Yes when blocked. c3pao sees the tags and
-  no controls.
-- **Tests:**
-  - Backend (~8): add by key, with an unknown or ambiguous key refused;
-    detail carries keys; refused while a link rests on the tag, with the
-    blocker named; allowed once unlinked; a link in another assessment
-    blocks; the check and the DELETE agree; c3pao refused.
-  - Frontend (~5, item Z's form): rendered tags, add, blocked dialog with
-    no Yes, removable dialog, read-only.
-- **Then:** `NOT_TAGGED` becomes reachable only for a tag removed before
-  X.1. Keep it, and say so.
-
-**Size:** about L.10's.
-- **Editor:** about 100 frontend lines, because it copies the list
-  library's tag input and L.10's dialog rather than inventing a picker.
-- **Backend:** about 60 lines.
-- No migration.
-
-**One slice: yes.** A browsable objective picker over 320 objectives
-would not fit, and would be its own slice if wanted later. The typed key
-keeps it the size of what L.2.2 and L.10 already built.
-
-### Review cycles attach only what attests ✅ DONE (2026-10-19, deployed; both live detaches run and read back)
-
-**Built as the Done entry "Review cycles attach only what attests".** It
-records what the slice found and decided. The text below is the plan,
-kept as it was. Changes from it: the record had to be made findable
-(migration 0070 and the cycle page's *Record* card), and the bundle now
-lists evidence whose links were all archived. The detach archives the
-links (the plan said "removed"; the first build deleted them, and was
-changed before merge).
-
-**Next, ahead of the evidence section cosmetics** (Jarrod, 2026-10-19).
-Two records of reviews that never happened are attached as evidence on
-live assessments, against AC.L2-3.1.1[a] and [c], and the dashboard
-counts them as coverage.
-
-**The rule: attach only what attests.** A `completed` cycle attaches its
-attestation to AC.L2-3.1.1[a]/[c]. A deadline close (`closed_unattested`)
-or an undeliverable close (`closed_undeliverable`) keeps its record and
-attaches nothing:
-- The record is the Evidence row and the cycle with its reviewers.
-- Non-response stays recorded, which is what D.3's §3 wanted kept.
-- It is not filed as an attestation of objectives nobody reviewed.
-
-**What `close_cycle` does today.** The scheduler (`scheduler.py`, past
-`due_at`) calls `close_cycle(status="closed_unattested")`. If no reviewer
-was ever notified, `close_cycle` upgrades that to `closed_undeliverable`.
-Either way it writes:
-- `kind='file'`, `artifact_type='attestation'`;
-- title *"Periodic user/device review -- <date>"*;
-- an HTML body whose outcome line reads *"…without full attestation"* or
-  *"…no reviewer could be notified…, so no review was actually
-  attempted"*.
-
-It links that to [a]/[c] on every in_progress assessment, exactly as a
-completed cycle does.
-
-**The deciding fact: a screen reports what nothing computed** (CLAUDE.md's
-fourth invariant). The dashboard's *blocked objectives* widget
-(`routers/dashboard.py:_blocked_objectives`) treats any link as evidence
-present. So an objective nobody reviewed drops off it the moment a
-deadline close attaches. Other places that read it as an attestation:
-- the control-states evidence count (`routers/assessments.py`);
-- the bundle manifest, which shows only the title and an `attestation`
-  tag.
-
-None of this moves control_state or SPRS.
-
-**On live (counted 2026-10-19, read-only).** There are three cycles,
-each opened by the scheduler and each closed by it a day after `due_at`
-as `closed_unattested` (`review_cycle.closed_unattested`, actor
-`system`). Every reviewer was notified and none attested; each is
-`no_response`. No person completed any of them.
-
-| Record | Org | Linked to | Assessment | Other live evidence there | Status |
-| --- | --- | --- | --- | --- | --- |
-| *…-- 2026-09-13* | Acme MSP | [a], [c] | CMMC L2 Assessment 2026-09-09 | none, none | met, met |
-| *…-- 2026-09-14* | Test Customer A | nothing | (no in_progress assessment) | | |
-| *…-- 2026-09-15* | Winsorlabs | [a], [c] | CMMC L2 Assessment 2026-09-16 | [a]: AC-POL-01 v4 (the X walk); [c]: none | not_met, not_met |
-
-So three of the four links are the only evidence on their objective, and
-the blocked-objectives widget counts each as evidence present.
-
-Acme's two `met` statuses were set by hand on 2026-09-13 at 22:08
-(`control_state_history`), three weeks before the record was linked
-(2026-10-05). The attestation did not make them met, and detaching it
-moves no status. After the detach they are `met` with no evidence
-attached. That is the board's existing "mark met" behaviour, a separate
-question, recorded here so it is not read as a consequence of this
-slice.
-
-**The two existing links: detach them (Jarrod, 2026-10-19).** This
-departs from item X's precedent deliberately. Do not reach for X's rule
-by analogy:
-- **X's links were true evidence, unchosen.** X recommended leaving the
-  links publish had made, because removing them would be its own silent
-  move (live had none in the end). Those links pointed at real approved
-  documents that genuinely were evidence; only the choosing was wrong,
-  and a person could keep or move them.
-- **These links say something false.** Filed against [a] and [c], each
-  record asserts that a review happened, when its own outcome line says
-  it did not. Leaving them is leaving that statement on the assessment.
-  X's question was who chose a true piece of evidence; this one is
-  evidence that is untrue where it is attached.
-
-How the detach is done:
-- **Never silently.** Each link is removed with an audit row on the
-  Evidence that states the reason (the cycle closed at its deadline and
-  no reviewer attested; only what attests is attached), with the cycle,
-  the objective key and the assessment.
-- **The record stays.** The cycle, its reviewers, and the Evidence row
-  with its stored file all stay. The non-response record is preserved;
-  it stops claiming to satisfy an objective.
-- **Not through the evidence ✕.** `routers/evidence.py`'s unlink deletes
-  the Evidence row and its stored file when the last link goes, exempting
-  only a document version's row. Used on these, it would destroy the
-  non-response record. The slice gives an attestation the same
-  exemption. Until it ships, nobody clears these by hand.
-- **One command, per org.** Dry-run by default, listing each link it
-  would remove; `--org-id` explicit; run once for Acme MSP and once for
-  Winsorlabs. It removes only links from `closed_unattested` and
-  `closed_undeliverable` cycles, never a completed cycle's.
-
-**The slice:**
-- `close_cycle` links only when `status == "completed"`.
-- The no-response Evidence row is still written, still reachable from the
-  cycle, and not linked.
-- The tests that assert a deadline close links (`test_review_cycles.py`,
-  the scheduler tests) keep their scenarios. They assert no link and say
-  why.
-- Item X's `test_closing_a_review_cycle_is_a_persons_act_and_moves_nothing`
-  keeps covering the completed path.
-- The existing deadline-closed links on live are detached, as above.
-- New tests: removing the last link leaves an attestation's Evidence and
-  its file; the command removes only deadline and undeliverable closes'
-  links, writes one audit row per link with its reason, and leaves a
-  completed cycle's links and every Evidence row.
-
-Small: the `close_cycle` condition, the unlink exemption, the command,
-and the tests.
-
-**Separately: the widget's "any link means covered" test is weak on its
-own.** `_blocked_objectives` asks whether *any* `evidence_state_link`
-row exists. It did not filter `is_archived`, so a link archived by a
-product's deactivation counted as evidence present (fixed 2026-10-19;
-see "Found while building: four readers counted archived links as
-live"). It does not ask whether the evidence is current either:
-- a list link that has drifted counts;
-- a superseded document version counts;
-- an expired artifact counts.
-
-The deadline-close attestation is one case of the weakness, not the whole
-of it. The widget needs a stated definition of "has evidence". At least
-live links only, and probably the same set the bundle's per-objective
-evidence uses. That belongs with item Z: a screen's count says what it
-computed.
-
-### Evidence section cosmetics: one "Not attached" heading, one template sentence ✅ DONE (2026-10-19)
-
-**Built in the Done entry "The evidence section stops destroying things and stops hiding things".** Item 2's "the server's per-list
-reason stays as it is" did not hold: the reason itself carried the
-instruction, so it now says only "a template: its rows are examples".
-
-**Found on X and X.1's live walk (Jarrod, 2026-10-19).** Frontend only,
-no migration. Small.
-1. **The heading is doubled.** On an objective where a list and a
-   document are both unattached, `ObjectiveLists` and
-   `ObjectiveDocuments` each render *Not attached*, one after the other.
-   It reads as a bug. The heading belongs to the objective's evidence
-   section, not to each source: move it into `EvidenceSection`, drawn
-   once when either has an unattached item, and have each component
-   render only its rows. The bench missed it because no test renders
-   both with unattached items. Add that test, and assert one heading
-   (item Z).
-2. **The template sentence repeats.** Each template list's not-attached
-   sentence ends with `list_evidence.py`'s reason, "a template: its rows
-   are examples. Adopt it into an org and fill it in", so three
-   templates give three near-identical paragraphs in a row. Say it once
-   for the templates together; the server's per-list reason stays as it
-   is.
-3. **L.10's remaining items: none.** Items 1 and 2 were closed by X.1,
-   and item 3 was cleared by the live walk.
-
-### Archived evidence stays visible on its objective ✅ DONE (2026-10-19, design (2))
-
-**Built in the Done entry "The evidence section stops destroying things and stops hiding things", as design (2):** Jarrod settled it.
-"Replaced by X" exists only when a person names it at deactivation. **This
-entry's first claim was wrong:** archived evidence did not vanish. The
-objective's list (`routers/evidence.py:list_evidence`) had no `is_archived`
-filter, so it showed archived links as live -- and so did three other
-readers. The text below is the plan as written.
-
-**Jarrod, 2026-10-19. Written up only; nothing here is built.** Today,
-evidence archived by a product's deactivation vanishes from its
-objective (`EvidenceSection.tsx` lists live links only). He wants it
-shown greyed and labelled, so that a tool removed with nothing put in
-its place is *evident* rather than silent. The bundle already does the
-minimum (2026-10-19): evidence whose links were all archived is listed
-under *Unlinked Evidence › Links archived*, with the objectives, the
-date and the reason. This item is the objective's own display.
-
-**Two forms, and only the first may be computed:**
-- **"(Archived)": the alarm case, unambiguous.** The objective's links
-  were archived and nothing live covers it. Show the artifact greyed
-  with its archive date and the reason the rows record, and the
-  objective reads as having no current evidence.
-- **"(Replaced by X)": not inferred, ever.** Heimdal out and Defender in,
-  both covering the objective, *looks* like a replacement and might not
-  be one: a different scope, a different configuration, an overlap
-  planned for months. The product does not assert an inference as fact
-  anywhere else, and a bundle an assessor reads is the worst place to
-  start.
-
-**Two honest designs; the trade:**
-1. **Show both, claim nothing.** "Heimdal (archived 12 Sep)" greyed
-   beneath "Defender (active)" on the same objective. A reader sees the
-   replacement; the product never says it. Cheap, and never wrong.
-2. **Make it a person's act.** Deactivating a product asks whether
-   something replaces it. "Replaced by Defender" then means someone said
-   so, with a name and a date, and a bundle can carry it as a statement
-   rather than a guess. More work, and it adds a step to deactivation.
-
-**Recommendation (the brief's): (2) if the phrase is ever to appear in an
-assessor bundle, (1) otherwise.** (1) is a prerequisite for (2) either
-way, since the greyed display is the same; build (1) first.
-
-**The reason a link was archived must be said, not assumed to be a
-deactivation.** Since 2026-10-19 there are two:
-- a product's deactivation (`archived_by_product` set);
-- the detach of an unattested review cycle's record (no product; the
-  audit row `evidence.attestation_detach` gives the reason). Acme's and
-  Winsorlabs' AC.L2-3.1.1[a]/[c] will show this.
-
-Moving a list or document link forward also archives the old one, but
-that objective has the newer link live, so the drift display (L.4, X)
-covers it, not this. Read the reason from the rows, as the bundle's
-manifest does (`bundle_service.py`), not by guessing.
-
-**Reactivation, designed with it rather than after it.**
-`engine.activate_org_product` restores links it archived (by
-`archived_by_product`) and sets the restored states to `needs_review`.
-The display then:
-- shows the restored artifact as live again, not greyed: its link is
-  live;
-- relies on the objective's `needs_review` badge for "re-confirm this is
-  still current"; the display adds no second warning for it;
-- does not restore a link the detach archived. That link has no
-  product, so no reactivation finds it (2026-10-19), and it stays
-  greyed.
-
-**What it touches:**
-- **The blocked-objectives widget**
-  (`routers/dashboard.py:_blocked_objectives`) counted any link, archived
-  included, as evidence present. An objective whose only evidence is
-  archived must read as having none. **Fixed the same day,** with the
-  control-states `evidence_count` and two other readers ("Found while
-  building: four readers counted archived links as live", above; the
-  test is `test_evidence_links.py:test_counts_and_widgets_read_live_links_only`).
-  *Corrected 2026-11-17:* this bullet kept the present tense for four
-  weeks, and the readiness bars' brief took it as current. Currency
-  (a drifted list, a superseded document) is still not part of "has
-  evidence"; that stays with item Z.
-- **The readiness bars** (built 2026-11-17; "The readiness bars" below).
-  An objective whose only evidence is archived reads **empty** on the
-  Evidence segment, with the archived artifact visible beneath it in the
-  drawer. Its Evidence rule cites this entry's definition (live links
-  only; archived shown, never counted) rather than writing its own.
-
-**Not in this item:** any change to `control_state.status` or SPRS
-(deactivation already sets `needs_review`); inferring replacement in any
-form.
-
-### The readiness bars: Implementation | RACI | Evidence on every objective -- built and deployed 2026-11-17
-
-**What Jarrod asked for (2026-10-19).** *"A Completion status by Control
-which would figure a complete control one that has RACI Assignment,
-Implementation statement, and evidence attached"*, then *"a thermometer
-[Implementation | RACI | Evidence] where each section is either Green
-(Good) / Yellow (Partial) / Red (Empty)"*, on the objective row. A brief
-dated 2026-10-18 held it, and two entries referred to it, but this file
-had no entry until this one. A brief is not in the repo, so this entry
-is the record.
-
-**Jarrod's decision, 2026-11-17: the same three segments apply to every
-objective, whatever its responsibility.** A provider-satisfied objective
-still needs a statement, an owner and evidence to read complete. His
-reasons: an assessor doesn't care who provides a control; they want to
-read how it is done and see proof. And a bar that means different things
-on different rows cannot be scanned, which defeats having one.
-`responsibility` stays in the payload and on the row. **It does not
-change the rule. Do not add a responsibility-aware variant later as an
-improvement.** The rule function, `frontend/src/lib/readiness.ts`'s
-`readiness`, takes no `responsibility` and no `status`, so the decision
-is in its signature as well as here.
-
-**The rules.** Each state has a mark as well as a colour: hollow
-(empty), half (partial), full (complete).
-
-| Segment | Empty (red) | Partial (yellow) | Complete (green) |
-|---|---|---|---|
-| Implementation | no statement | `draft` | `reviewed` or `approved` |
-| RACI | no letter held | a letter held, but R or A missing | R and A both held |
-| Evidence | no live link | **none** | at least one live link |
-
-- **Implementation** maps the statement vocabulary as it is. A status the
-  vocabulary does not have reads empty, never complete (the database's
-  check constraint refuses one today). A statement whose body is blank
-  reads by its status: the drawer never saves a blank body, and live
-  had none on 2026-11-17, but the API would accept one. Recorded, not
-  handled.
-- **RACI: R and A, the brief's reading, kept after checking live.** Live
-  on 2026-11-17 held 70 assignments, every one an R, on 70 objectives,
-  one holder each; no objective held an A, a C or an I, and the other 570
-  had none. Every picker starts at R, so live's usage shows the default,
-  not a decision that A is unneeded. Under this rule no objective on live
-  reads complete on RACI today: 70 partial, 570 empty. Not checked: that
-  there is exactly one A. C and I count toward partial and are never
-  required.
-- **Jarrod, 2026-11-17: keep the rule. Do not change it to R-only.** The
-  bar is telling the truth: no accountable party has ever been assigned
-  on this deployment, and CMMC needs one. A rule softened to match
-  incomplete data would hide the gap the bar's first run surfaced. The
-  defect is upstream of the bar, in the picker's default, which made A
-  something nobody was ever asked for: "The RACI picker defaults to R, so
-  nobody is asked for an A" (Planned). As real assignments are made, the
-  segment reads complete, which is the behaviour wanted.
-- **Evidence has two states, not three.** Jarrod asked for three colours;
-  a segment that is really binary gets two. A yellow that never fires is
-  clutter, and a yellow with an invented meaning is worse, because people
-  read significance into it. Live links only, by "Archived evidence stays
-  visible on its objective"'s definition: archived links are shown on the
-  objective and never counted. **The one honest yellow considered:**
-  every live link drifted or superseded (a list moved on, a document
-  republished). Not built: it is a second definition of "current", which
-  is item Z's, and the drift notices already say it on the objective.
-  Jarrod's to overrule.
-- **`needs_review` is not a bar state.** The objective's badge says it,
-  and the bars add no second warning. A `needs_review` objective with all
-  three present reads complete on all three.
-
-**The brief's trap had already been closed.** It asked whether
-`evidence_count` counts archived links, warning that an archived-only
-objective would read green if so. It does not, and has not since
-2026-10-19: `routers/assessments.py:list_control_states` filters
-`is_archived`, as the blocked-objectives widget does, and
-`test_counts_and_widgets_read_live_links_only` asserts both. The brief
-had read the archived-evidence entry's bullet, which kept the present
-tense after the fix landed the same day; that bullet is corrected.
-**The brief's error is what found both stale bullets** (Jarrod,
-2026-11-17). It grounded a claim about current behaviour in a roadmap
-entry instead of the code. That is the inverse of the convention these
-records assert: what the code does today is read from the code, and an
-entry says where to look. Checking the brief's claim against the code
-showed the bullet and a second sentence about the widget had both been
-stale for four weeks. **Its pair, the same day:** Jarrod's note merging
-#103 read live's 70 R assignments as seventy assignments; the audit log
-shows two actions ("The RACI picker defaults to R", Planned). Both are a
-brief over-reading evidence it had not checked. One took a roadmap entry
-for the code, and the other took a row count for a count of choices.
-`evidence_count` had no reader in the frontend before this (it was in
-`types.ts` only), so no second meaning had grown on it.
-
-**What changed:**
-- `ControlStateOut.raci_letters`: the distinct letters held on the
-  objective, sorted. One query for the whole assessment, joined on it.
-- `lib/readiness.ts` holds the rules; `ReadinessBar.tsx` draws them at
-  the start of the row's badges, as one joined bar.
-- A RACI change in the control drawer now refetches the board's rows on
-  close, as an evidence change already did, so the bar does not go
-  stale. A statement save already updated the row in place.
-
-**What it does not do.** No change to `control_state.status` or SPRS.
-The bars read and decide nothing:
-`test_readiness_payload.py:test_the_bars_read_and_decide_nothing`
-asserts both, around a read and around assigning the letters a segment
-reads.
-
-**Colour is never the only cue** (V and V.1). Each segment has its name
-(Impl, RACI, Evid), a mark (hollow, half, full), and its state in words
-as its `aria-label` and hover title, for example "RACI: partial (R held;
-no A)". Measured with WCAG 2.x, as `styles.css` records beside `.rb-seg`:
-- text and mark on fill: complete 10.35:1, partial 7.21:1, empty 10.22:1;
-- the fills alone against white are 1.30, 1.11 and 1.34:1, so a fill is
-  never the boundary. Each segment's border is its text colour, at 13.43,
-  7.99 and 13.65:1 against white (3:1 is the floor for a non-text
-  element).
-
-A greyscale screenshot of the board shows the three states apart by
-their marks.
-
-**Cost, measured on a bench copy of live.** Live's `20261116T031703Z`
-was restored into a throwaway project. `GET …/control-states` for its
-320-objective assessment went straight to the backend. Each run was 10
-warm-up requests, then 200 sequential, then 200 at concurrency 10 and
-200 at concurrency 25. Main and the branch alternated on the same copy,
-two rounds each. Concurrency stopped at 25 because the bench shares its
-host with live; Q.0's collapse point (50 to 100) was not re-measured.
-
-| Data | Build | Sequential median | Concurrency 25, median | Throughput at 25 |
-|---|---|---|---|---|
-| As restored, 70 RACI rows | main | 22.7, 23.1 ms | 632, 648 ms | 39.4, 37.5 rps |
-| | branch | 23.7, 24.0 ms | 648, 684 ms | 38.1, 36.2 rps |
-| Every objective given A, R, C and I: 1,350 rows | main | 22.2, 22.9 ms | 635, 621 ms | 39.4, 39.6 rps |
-| | branch | 27.0, 26.9 ms | 747, 749 ms | 32.1, 33.0 rps |
-
-- On today's data the cost is about 1 ms a request.
-- At the worst realistic volume it is about 4 ms, and about 17% of
-  throughput under concurrency.
-- **The first version cost about 3 ms on today's data, and the reason
-  was the filter, not the rows.** It selected letters by an `IN` list of
-  all 320 row ids: 1.92 ms for the query alone, against 0.33 ms joined
-  on the assessment, measured with both returning the same 72 rows. It
-  was changed before the figures above.
-- **Found, not fixed:** the contributors query in the same function uses
-  the same 320-id `IN` list, so it probably costs the same 1.5 ms or so
-  for nothing. It predates this slice. If the remaining 4 ms at volume
-  matters, an `array_agg` grouped per objective would return 320 rows
-  instead of 1,350; it was not tried.
-
-**What the bars showed on live's copy.** On the assessment measured:
-249 objectives empty on all three, 70 empty / partial / empty (R
-without A), and none complete except one made on the bench for the
-screenshot.
-
-**AC.L2-3.1.1: six objectives marked `met`, every one empty on
-Implementation and Evidence.** Two of them, [a] and [c], have only
-archived evidence: the unattested review cycle's detached records. The
-badges say Met, and the bars say nothing stands behind it. This is the
-first concrete instance of "The rule that nothing is met without
-evidence has no code behind it" (Planned), which recorded the gap in the
-abstract on 2026-11-02: no code stops a `met` with nothing attached. A
-read-only display made it visible on live, deciding nothing. That entry
-points back here.
-
-**Tests and checks.**
-- `frontend/src/lib/readiness.test.ts`: every segment's cases written
-  out, per state, including:
-  - that Evidence has no partial;
-  - that an unknown statement status never reads complete;
-  - that a provider-satisfied objective with no statement reads empty;
-  - that the four responsibilities give the same bar;
-  - that `needs_review` changes nothing.
-- `ReadinessBar.test.tsx`: on the rendered row:
-  - the archived-only case reads empty, with its words;
-  - every segment's words, title and label;
-  - a mark on every state;
-  - provider-satisfied with no statement reads empty, with "MSP" still
-    shown;
-  - the badge is the only word for `needs_review`.
-- `backend/tests/test_readiness_payload.py`:
-  - the letters are distinct and sorted;
-  - they cost one query, asserted by counting statements that touch
-    `raci_assignment` with every row holding a letter;
-  - status and SPRS are untouched.
-- **Mutations, each seen red:**
-  - Backend: `.distinct()` removed; letters not returned; one query per
-    row.
-  - Frontend:
-    - Evidence given a partial;
-    - RACI complete on R alone;
-    - a draft reading complete;
-    - provider-satisfied excused from Implementation;
-    - the words removed, so colour is the only cue;
-    - `needs_review` folded into a segment.
-- **Bench (wl-util-1, `dd4196b`):**
-  - full backend suite 2116 passed, 19 skipped; ruff clean;
-  - frontend `tsc -b` clean, vitest 543 passed, build clean.
-- Screenshots at 1366×768: complete on all three, empty on all three,
-  the realistic screen, the archived-only row, and the screen in
-  greyscale (https://claude.ai/artifact/6os7ZeEugjV6Wz4mjhHr6C).
-
-**Jarrod's walk.** Open an assessment board and see whether the bars
-tell him something the badges did not. If they don't, the segments are
-measuring the wrong things, and that is worth hearing before more is
-built on them. **RACI reading partial or empty everywhere is a finding,
-not noise,** and its fix is upstream of the bar (above). **Walked
-2026-11-17:** Jarrod reports the bars look good and work as he imagined
-they would.
-
-**Deployed 2026-11-17** at `6cc2377` (#103), by `deploy/deploy.sh`,
-after snapshot `20261117T021450Z`. `/health` read `6cc2377` for all three
-components, snapshot count 14. Record:
-`~claude/wingrc-deploys/20261117T021646Z-6cc2377a269a/`. Its scan read
-backend 402 findings, 177 distinct, 0 critical, 126 high, and nginx 241,
-148, 1, 57. Against 11-12 the backend rose by 9 findings and 5 distinct,
-with no high or critical change. The cause has not been read out of the
-package lists, so none is given.
-
-### The evidence ✕ deletes the artifact, unaudited, and says "Remove" ✅ DONE (2026-10-19)
-
-**Fixed in the Done entry "The evidence section stops destroying things and stops hiding things":** it is a detach that archives the
-link, keeps the artifact and audits, through one path shared with the CLI.
-Counted on live before the deploy, it had destroyed nothing yet.
-
-**Recorded 2026-10-19, while building "Review cycles attach only what
-attests", which fixed one narrow case of it.** The objective's evidence
-✕ (`EvidenceSection.tsx`, title *Remove*, no confirmation) calls
-`routers/evidence.py`'s `delete_evidence`:
-- It deletes the link, and when that was the artifact's last link it
-  deletes the Evidence row and the stored file too.
-- It writes no audit row (first noted, as one line, in L.4's "Found,
-  not fixed").
-- It reads as detaching evidence from one objective, and can destroy the
-  artifact for every objective and every assessment.
-
-Exempt so far: a published document version's record (item X) and a
-review cycle's record (2026-10-19). Those exemptions are not the fix.
-The fix decides what *Remove* means (detach only, with the artifact kept
-until someone deletes it deliberately, or a delete that says so), and
-gives every path an audit row.
 
 ### Kiosk pages: visitor sign-in -- not built; gated on three decisions
 
@@ -17987,54 +19889,6 @@ second iteration would want, and is not designed here.
 I.1–I.9" note points here. A sixth role with a new authorisation axis is
 a change to that model, not a new row in `_ROLE_RANK`.
 
-### Y. A test that models.py's CHECK constraints are the database's ✅ DONE (2026-10-19)
-
-**Built in the Done entry "The evidence section stops destroying things and stops hiding things"**
-(`tests/test_model_check_constraints.py`). First run: no drift across the
-54 CHECKs. Mutation-checked both ways.
-
-**Found in L.4 (2026-10-17).** `models.py`'s `ck_evidence_artifact_type`
-had been missing `attestation` since migration 0045, five weeks, and
-nothing noticed. Nothing compares the two. The tests run against the
-migrated schema (`conftest.py` runs `alembic upgrade head`), so the model's
-copy of a CHECK is never exercised at all. It is documentation that
-compiles. Alembic's autogenerate does not compare CHECK constraints
-either, so `alembic check` would not have caught it. A model copy that
-drifts misleads the next reader in exactly the way the attestation one
-could have: a new artifact type added to the model alone would pass
-review and fail on the first insert in production.
-
-**The test (one integration test, general over every table):**
-- In the migrated test database, create a scratch schema.
-- Run `Base.metadata.create_all` into it, via `schema_translate_map`.
-- Read `pg_constraint` (`contype = 'c'`) with `pg_get_constraintdef` for
-  both schemas, keyed by (table, constraint name).
-- Assert that the name sets match in both directions and that each
-  definition is identical.
-
-Comparing two strings Postgres itself produced avoids hand-normalising
-expressions. Postgres rewrites `IN (…)` to `= ANY (ARRAY[…])` and adds
-casts and parentheses, and a test that parsed `sqltext` would be fragile
-in exactly the way this one must not be. Drop the scratch schema after.
-Mutation-check it before trusting it: remove one value from a model CHECK
-and watch it fail with the table, the name and both definitions in the
-message.
-
-**What it will find on its first run is the real work.** Attestation is
-fixed; others may not be. Fix each one in the direction of the database
-(migrations are what live runs), unless the model is the one that is
-right, in which case that fix is a migration and its own decision. Each
-is decided on its own, not swept up in a batch, and each is reported.
-
-**Size:** small. One test file of roughly a hundred lines, plus whatever
-drift it turns up. Things to confirm while building: that `create_all`
-into a second schema works with pgvector's type (it lives in `public`,
-which stays on the search path), and that no model CHECK is unnamed (an
-unnamed one gets a different generated name each side, so the test should
-require names). Unique constraints, indexes and FK `ondelete` drift the
-same way and could use the same comparison. They are a follow-on, not
-this item.
-
 ### Z. A screen's tests assert what it tells a person -- a product-wide expectation
 
 **Found in L.10 (2026-10-18).** Three L.4 screens misled the person who
@@ -18071,6 +19925,8 @@ This item is the rule going forward, so the next slice inherits it rather
 than rediscovering it.
 
 ### The baseline generate runs in the worker -- built 2026-12-02, branch `generate-background-job`
+
+**Open (2026-12-03):** merged as #159 and deployed 2026-12-03 (`3c8f7d3`). Its walk, including the worker's memory during a documents generate and a ten-page research one, is not done.
 
 **What changed.** The two generate routes (`import/from-documents` and
 `{id}/import/from-documents-with-research`) store the uploaded documents,
@@ -18195,586 +20051,6 @@ generate body is shown to need none (`tests/generate_job_support.py`).
   compose comment's 450 MiB is the backend's figure for the same calls).
   Not yet run: a real model call through the worker. The bench used a
   fake Messages API.
-
-### The with-research generate timed out at 60 s on live -- found 2026-12-01, branch `long-route-window`
-
-**Closed 2026-12-02 by the generate as a job** ("The baseline generate
-runs in the worker", above): the generate routes queue and return, so no
-window applies. What follows is the entry as it stood.
-
-**Not fixed: #154 moved the failure from 60 s to 300 s.** On the
-2026-12-02 measurement below, a run with about six pages or fewer now
-finishes. A longer run still gets a 504, at 300 s instead of 60 s; ten
-pages needs about 408 s. Until the generate is a background job, do not
-read anything here as "generates work".
-
-**The defect.** nginx's 300 s window was an exact-match location,
-`location = /api/admin/products/import/from-documents`. Three other routes
-wait on something outside the database and fell through to `location
-/api/`, which has nginx's default 60 s `proxy_read_timeout`:
-- `from-documents-with-research`;
-- `research/suggest-urls`, a model call;
-- `research/fetch`, up to ten other sites.
-
-The first two have a product id in the path, so no exact match could
-reach them without regex locations, and this config has none. A plain
-generate took 154 s on live on 2026-11-19. A with-research generate
-would therefore get a 504 at 60 s while the backend finished, billed the
-model calls, and threw the result away. Nobody had tried one on live.
-
-**The sibling: the 1 MB upload limit** (below, "On live, an evidence
-file over 1 MB is refused by nginx"). The defect is the same, in the same
-file: one route set by exact match, and its siblings left on a default
-nobody chose. That one was found when Jarrod hit a 413, and this one
-before anyone hit it. The 2026-11-19 entry below named this timeout as
-"Not measured".
-
-**Reproduced 2026-12-01 against live's running nginx image**
-(`b424d0de9e42`, #153), on wl-util-1, on an isolated network. The
-upstream was a stub, answering as `backend` and `minio`, that sleeps
-75 s, so no app, database or model call was involved:
-
-| Route | Live's image | The fix (`2633bbb`) |
-|---|---|---|
-| `import/from-documents` | 200 after 75.0 s | 200 after 75.0 s |
-| `{id}/import/from-documents-with-research` | **504 after 60.1 s** | 200 after 75.0 s |
-| `{id}/research/suggest-urls` | **504 after 60.1 s** | 200 after 75.0 s |
-| `{id}/research/fetch` | **504 after 60.1 s** | 200 after 75.0 s |
-| `/api/orgs` (not run on live's image) | | 504 after 60.0 s |
-
-nginx's own log named each 504 `upstream timed out ... while reading
-response header from upstream`. The containers and network were removed
-(counted 0 and 0), and so were the bench clone and image.
-
-**What #154 changed, for the class: the window, not the generate.**
-- **nginx:** the window is now a prefix, `location /api/admin/products/`.
-  It covers all four routes and leaves the rest of `/api/` at 60 s. The
-  `/api/orgs` row shows that: it still gets a 504 at 60 s.
-- **How a route gets the window without anyone remembering:** a route
-  that waits outside the database already has to call
-  `db.end_transaction` before the wait (CLAUDE.md). So
-  `tests/test_long_route_window.py` finds the waiting routes by that call
-  and models nginx's choice of location: an exact match, else the
-  longest prefix. It then fails on any waiting route that gets less
-  than 300 s.
-  - The test also writes the four routes out, and refuses a regex
-    location, which its model of nginx does not cover.
-  - Its precondition places `/api/health` under `/api/` at 60 s. That
-    precondition caught its first draft: `/api/`'s body holds
-    `${WINGRC_BUILD_SHA}`, so a brace-free pattern skipped the location,
-    and every API path looked as if it went to `/`.
-  - **Mutation:** against `main`'s `nginx.conf` it fails, naming exactly
-    the three routes, each at `/api/` with 60 s and 60 s.
-- **What the prefix costs:** every other `/api/admin/products/` route also
-  gets 300 s. A request to one of those that hangs holds its connection
-  for up to five minutes, not one. Those routes are msp_admin or
-  consultant_admin only, and few. Exact matches would avoid this, but
-  they cannot reach a path with an id in it.
-- **Deployed 2026-12-02** (#154, `403cfa7`, snapshot `20261202T182356Z`
-  first, `deploy exit 0`; nginx scan CRITICAL 0). The same stub repro
-  was then run against live's new nginx image (`27c3873c9100`). All
-  four routes returned 200 at 75.0 s, and `/api/orgs` returned 504 at
-  60.0 s. Cleanup counted 0 containers and 0 networks.
-
-**300 s does not hold a with-research generate, and is not raised to fit.**
-That route makes the document's model call and then one call per
-approved page, in sequence, up to `MAX_PAGES_PER_RUN = 10`.
-
-**Measured on live, 2026-12-02**, with live's key and model
-(`anthropic:claude-sonnet-4-6`), on RocketCyber's CRM, the one product
-with a CRM document stored:
-
-| Call | Time | In | Out |
-|---|---|---|---|
-| suggest-urls (its own request) | 11.7 s, then 10.7 s | 61 chars | about 2,000 chars |
-| the document (in the generate) | **66.2 s** | 19,542 chars | 16,253 chars |
-| one page (in the generate) | **34.2 s** | 11,681 chars | 7,949 chars |
-
-- **How it was timed.** Not from the route's log: live has never run a
-  with-research generate. It holds no `web_research` documents, and the
-  backend's log since #153's restart has no generate in it. A run
-  through the route needs `research/fetch` to store pages first, which
-  writes rows, and an admin's session. Instead, the same functions the
-  routes call (`suggest_documentation_urls`, `fetch_url_safely`,
-  `extract_web_text`, `ingest_document`, `ingest_web_page`) ran inside
-  live's backend container, with each model call timed. Nothing was
-  written: no row, no stored object, no audit row. The script is
-  `.scratch/time_research.py`, kept outside the repo.
-- **What it means for the window.** The document took 66 s, and each
-  page adds about 34 s. So 300 s holds about six pages. Ten pages needs
-  about 408 s. That total is extrapolated from one page call; only the
-  two calls above were measured. On 2026-11-19 a different document
-  took 154 s. That leaves room for about four pages. The document call
-  alone varies by more than 2x with its input, so no fixed window fits
-  every run.
-- **The research step rarely finds a page.** Across two
-  `suggest-urls` runs the model proposed 16 URLs. One fetched (11,631
-  characters). The others answered 404, did not resolve, or reset the
-  connection. So a with-research run today mostly has no pages, and
-  then it is a plain generate. That is a separate problem, recorded
-  here and not addressed.
-
-The window therefore stops a 504 at 60 s; it does not make the route
-finish. The way out is the generate as a background job ("Where this
-is going", in the next entry), not a larger number. T.2's
-recommendation pass adds per-row reasoning and citations to the
-document call, so T.2 cannot ship before that job (Jarrod agreed,
-2026-12-02).
-
-### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
-
-**The first defect found that degrades the product for everyone at once**
-rather than reporting something wrong (the brief, 2026-11-18). It will
-matter the day there are two users.
-
-**What happens.** The Tool Import wizard's generate routes,
-`POST /admin/products/import/from-documents` and the research route, are
-`async def`. Inside the handler they call `ingest_document`, and with it
-the AI provider's synchronous `complete()`. That runs on the event loop
-itself. The image runs one uvicorn process with no `--workers`. So for
-the whole model call, which is minutes on a real CRM, no other request
-on the deployment is served: no page loads, no saves, no `/health`.
-
-**Measured, not inferred** (bench `wingrc_verify_1118e`, `cb1388f`). The
-production app served as the image serves it, with the provider
-replaced by a stand-in whose `complete()` blocks for 20 s:
-
-| `/health` | Answer |
-|---|---|
-| before, three calls | 334 ms (the first after startup), 4 ms, 3 ms |
-| sent 2 s into the generate | **18.1 s**, answered as the generate ended (+0.0 s) |
-| after | 3 ms |
-
-The reading from the code was right. TestClient cannot show this, which
-is the earlier `get_current_user` lesson. It takes a second request
-during a real blocking call.
-
-**How far it reaches: thirteen routes are `async def` over a synchronous
-`Session`.** Of the fifteen `async def`s in the routers and `main.py`,
-the other two are the diagram routes' shared helper and an audit
-middleware that does no blocking work.
-- **The seven in `routers/admin_products.py`.** The two that call the
-  model block for the model call. The rest block for their database and
-  storage work.
-- **The six upload routes:**
-  - `evidence.upload_evidence` and `collect_task_evidence_file`;
-  - `orgs.upload_logo`, `upload_network_diagram` and
-    `upload_data_flow_diagram`, with their shared `_upload_diagram`
-    helper;
-  - `scope.import_dry_run`.
-
-  Each blocks for its database work and its synchronous MinIO upload.
-  That is up to 50 MB of evidence, so seconds, not minutes. It is the
-  same class of defect.
-
-**Fixed 2026-11-19 (branch `async-routes-sync`).**
-- **The thirteen are `def`,** as every other route is, and read an
-  upload with `file.file.read()`. Nothing else in them changed.
-- **`tests/test_route_concurrency.py`** reads the routes the app
-  registered, not the source, so a route added next year is checked the
-  day it is added. It fails on any `async def` endpoint, and on any async
-  dependency but `get_current_user`, whose reason is written beside it.
-  A precondition compares the routes it walked with the route decorators
-  in `app/`, read by parsing, so a FastAPI change in how included routers
-  nest cannot empty the check. Both mutations went red: `upload_logo`
-  put back to `async def`, and `get_session` made async.
-- **`get_current_user`'s docstring** said every other dependency and
-  endpoint was a sync `def`. That was false for these thirteen. It is
-  true now, and it names the test.
-
-**What the fix costs: the work moves to the threadpool, not away.**
-anyio's threadpool has 40 tokens, and a `def` handler holds one while it
-runs. So a generate holds one for the whole model call, minutes on a
-real CRM. "Every request freezes" becomes "one token is held for
-minutes": a large improvement, not a free one (the brief, 2026-11-19).
-
-**Measured** (bench `wingrc_verify_1119a` on main at `4340269`, then
-`wingrc_verify_1119b` and `_1119c` on the branch at `44bb1a3`; FastAPI
-0.162.0, Starlette 1.10.0, one uvicorn process; model call held 20 s).
-`/health` was polled back to back throughout. A bench-only async route
-read anyio's borrowed tokens and the pool's checked-out connections from
-the loop.
-
-| Load | `/health` worst, main | `/health` worst, branch | Peak tokens / connections (branch) |
-|---|---|---|---|
-| 1 generate | **20.1 s** | 0.05 s | 2/40, 1/40 |
-| 5 generates | -- | 0.02 s | 5/40, 5/40 |
-| 20 generates | -- | 0.05 s | 21/40, 21/40 |
-| 39 generates | -- | 0.07 s | 40/40, 40/40 |
-| **40 generates** | -- | **20.1 s** | 40/40, 40/40 |
-| 45 generates | -- | 20.2 s | 40/40, 40/40 |
-| 5 uploads of 49 MB | 0.77 s | 0.05 s | 5/40, 5/40 |
-| 10 uploads of 49 MB | 2.35 s | 0.06 s | 10/40, 10/40 |
-
-- **Where it stops being fine: exactly 40.** At 39 generates, `/health`
-  takes the fortieth token and answers in milliseconds. At 40, it waits
-  for a generate to finish (20 s here, minutes in production), and so
-  does every other request. Generates past 40 queue too: at 45, five
-  took 40 s.
-- **Each generate also holds a pool connection for the whole model
-  call.** Connections tracked tokens one for one, 40/40 at 39 generates.
-  So a long generate holds one of the 40 tokens *and* one of the 40
-  connections. A second change the same day freed the connection
-  (below).
-- **Uploads hold a token for the handler, not for the transfer.** Ten
-  clients sent 20 MB each at 1 MB every 0.4 s. While they were sending
-  (8 s), tokens read 0 in every sample but one: 8 at t+2.0 s, Starlette
-  writing spooled chunks to disk through the threadpool, a moment each.
-  All ten tokens and ten connections were held only at the end, for
-  about 0.5 s, while the handlers read the spooled file, wrote to MinIO
-  and committed. A slow client therefore costs no token. A 50 MB upload
-  holds one for its MinIO write, about 1 to 2 s on this host with ten at
-  once.
-- **Uploads already blocked on main,** less than generates: 10
-  concurrent 49 MB uploads held `/health` for up to 2.35 s. The branch:
-  0.06 s.
-- **Not a factor:** each generate returned 500 after its model call. It
-  is after the wait, so it does not bear on the timing. The cause was
-  the stand-in, which had no `identity` attribute for the route to
-  record. This line first said "the stand-in's minimal reply"; the
-  second change's bench read the traceback (below).
-
-**For the Q.0 investigation** ("The backend collapses between 50 and
-100 concurrent requests"): since 2026-11-19, thirteen routes hold a
-token while they work, and the routes that call the model hold one for
-the length of the call. They held a connection too, until the second
-change below. Whoever picks it up is measuring a threadpool in which a
-few generates can hold tokens for minutes.
-
-**The connection, freed 2026-11-19 (branch `generate-txn`).** A
-route that read and then waited held its connection through the wait.
-The read opens a transaction, and a session keeps its connection until
-the transaction ends. Four routes waited on something outside the
-database:
-- the three that call the model: `import_from_documents`,
-  `import_from_documents_with_research` and `suggest_research_urls`;
-- `fetch_research_urls`, on up to ten outbound page fetches.
-
-Each now calls `db.end_transaction(session)` once its reads are done,
-before the wait. It commits, so the connection goes back to the pool and
-what the route read stays loaded (`expire_on_commit=False`). It refuses
-when the session holds unwritten changes, which it would otherwise write
-early or lose.
-
-`tests/test_slow_calls_hold_no_connection.py` gives each route a session
-made with `SessionLocal`'s settings, on an engine of its own, and a
-stand-in that reads the pool at the moment of the call. The suite's
-usual `admin_client` could not show this: its commit wrapper runs a
-statement straight after every commit, so a route under it always looks
-mid-transaction. Removing each of the four calls in turn failed that
-route's test and no other.
-
-**Measured** (bench `wingrc_verify_1119d` at `35c717c`; the stand-in and
-the polling as above, the stand-in now making the real provider read
-first):
-
-| Load | `/health` worst | Peak tokens | Peak connections, before | Peak connections, after |
-|---|---|---|---|---|
-| 1 generate | 0.05 s | 2/40 | 1/40 | 0/40 |
-| 5 generates | 0.01 s | 5/40 | 5/40 | 0/40 |
-| 20 generates | 0.05 s | 21/40 | 21/40 | 1/40 |
-| 39 generates | 0.03 s | 39/40 | 40/40 | 0/40 |
-| **40 generates** | **20.1 s** | 40/40 | 40/40 | 15/40 |
-
-"Before" is the first change's bench (`_1119b`/`_1119c`).
-- **Connections no longer follow generates.** At 39 generates none of the
-  40 was out, where the first change's bench had all 40. A generate now
-  holds a connection only for its reads before and after the call. The 15
-  at 40 generates is a peak sample taken while forty started together;
-  this run recorded peaks, not a timeline.
-- **The route finishes on the session the commit ended.** On `_1119d`
-  all 105 generates returned 500 after the call. All 105 tracebacks were
-  the stand-in's missing `identity`, so the reads after the call never
-  ran. With `identity` added (`wingrc_verify_1119e`, 1 and then 5
-  generates, call held 5 s), all six returned 200, with 0 connections
-  out.
-- **It does not move the 40 cliff.** The cliff is threadpool tokens, and
-  a generate still holds one for the whole call: 39 of 40 at 39
-  generates, and at 40 `/health` waited 20.1 s, as before. Freeing the
-  connection frees the second resource, not the first. Someone reading
-  "fixed the connection hold" would expect the cliff to move, and it did
-  not.
-
-**On live, a real generate (2026-11-19, #125 and #126 deployed).** Jarrod
-ran a CRM generation from a vendor document through
-`/admin/products/import/from-documents`, and opened an assessment's board
-while it ran. Read from nginx's and the backend's logs with completion
-timestamps, a 1-second `/health` poll through nginx, and a 5-second
-`pg_stat_activity` sample:
-
-| | Bench stand-in (`_1119d`/`_1119e`) | Live, real model call |
-|---|---|---|
-| Generate's length | 20 s, a fixed sleep | **154 s** (18:06:38 to 18:09:12), 200 |
-| `/health` during it | worst 0.05 s | 154 polls, all 200; mean 0.010 s, worst 0.185 s |
-| Other requests during it | not run | 34 board requests, all 200 |
-| Connection idle in a transaction | 0 | 0 in 34 samples |
-
-- **154 s is what the deployment would have been frozen for before
-  #125:** every request, `/health` included, held until 18:09:12. It is
-  half of the route's 300 s `proxy_read_timeout`, on one document.
-- **The board was served during it.** Between 18:08:51 and 18:08:57 the
-  dashboard, `control-states` and one control's objectives (statements,
-  RACI, contacts, evidence, archived evidence, lists, documents) completed,
-  all 200, while the generate had 15 s left to run. That they were served
-  is read from their completion times. How long each took is not
-  recorded: nginx's log format has no `$request_time`.
-- **The worst `/health`, 0.185 s, was at 18:06:39,** the second the upload
-  arrived and the document was parsed (the parser's warnings are stamped
-  18:06:38). The other 153 were at or under 0.03 s. One sample, not
-  investigated further.
-- **The connection result holds on live.** None of the 34 samples in the
-  window had a connection idle in a transaction. Three single samples
-  earlier in the day did (16:15, 16:53, 18:03), outside any generate; what
-  held them was not identified.
-
-**Where this is going: a model call holds no request-handling resource
-at all** (the brief, 2026-11-19). The two changes above are steps toward it.
-The first took the wait off the event loop, and the second freed the
-connection. A generate still holds a threadpool token for minutes. The
-shape that ends that:
-- the generate route enqueues a job and returns at once with its id;
-- the worker makes the model call;
-- the UI polls for the result, or is notified.
-
-Then a generate holds no token and no connection, and the 40-token cliff
-stops being about generates at all. **Built 2026-12-02** ("The baseline
-generate runs in the worker"). What follows is how it read before.
-**That is a slice of its own, not started.** The worker service exists (`wingrc worker`), but today it
-runs only scheduled jobs (`scheduler.run_due_jobs`). Nothing lets a
-request hand it a job, so the queue, the job's record and delivering the
-result are the new work.
-
-**Found on the way, not changed here,** in the order to take them:
-- **On live, an evidence file over 1 MB is refused by nginx** (found
-  2026-11-19, during the generate above). **Fixed the same day, by
-  `upload-body-limit`; not yet deployed when written.** nginx now sets
-  `client_max_body_size 101m` once, for the server, and each route's limit
-  is the backend's (`app/upload_limits.py`), refused before the body is
-  read:
-  - **The twelve routes that take a file**, each at its handler's cap plus
-    a megabyte for the multipart envelope: evidence, task collect and a
-    product's documents 51 MB; the logo and both diagrams 11 MB; the SSP
-    import 21 MB; the scope workbook 21 MB and the baseline YAML dry run
-    and apply 6 MB (their first caps: they had none but nginx's 1 MB);
-    `from-documents` and `from-documents-with-research` 101 MB (two
-    50 MB files).
-  - **Every other route stays at 1 MB**, as live's nginx held it. FastAPI
-    reads and parses a body before any dependency runs, auth included, so
-    one 101 MB bound for the whole API would let an anonymous client make
-    the process hold that much JSON.
-  - **Not per route in nginx**, because that needs regex locations, and
-    the nginx Dockerfile accepts the base image's pcre2 HIGHs on the
-    ground that the config has none.
-  - **A body over its limit is refused by its Content-Length**, or by a
-    running count when no length is sent, so no handler holds more than
-    its route's limit. `tests/test_upload_limits.py` fails on a route that
-    takes a file and has no limit, and on nginx's bound not equal to the
-    largest.
-  - **Bench, through a real nginx at `9d25756`** (a container on the bench
-    network with a throwaway certificate). A 4,222,224-byte evidence PDF:
-    201, stored at that size; the same file through `main`'s nginx.conf:
-    nginx's 413, live's failure reproduced. 50 MiB exactly: 201. 50 MiB
-    and a byte: the handler's "File exceeds 50 MB limit". 52 MiB: the
-    route's 413, with a sentence. 102 MiB: nginx's 413. 2 MiB of JSON, with
-    a session and without: the 1 MB refusal, before auth. 60 MiB to
-    `from-documents`: past both bounds, to the handler.
-
-  What follows is the finding as written that morning. Jarrod's evidence upload of
-  4,222,224 bytes got a bare 413 three times (18:09:07, :21, :42), from
-  nginx, never reaching the backend.
-  - `client_max_body_size 105m` is set on one location only,
-    `= /api/admin/products/import/from-documents`
-    (`deploy/nginx/nginx.conf`, 2fbdde3, 2026-09-15). Every other route
-    goes through `location /api/`, which sets none, so nginx's default of
-    1 MB applies.
-  - That reaches every upload route but that one: evidence, task collect,
-    the org logo, the network and data-flow diagrams, the scope workbook,
-    the SSP import, the baseline YAML import, a product's vendor
-    documents, and `from-documents-with-research`. The app's 50 MB cap
-    (`_MAX_FILE_BYTES`) never runs above 1 MB on a deployment behind this
-    nginx. The comment beside the setting names that exact outcome, "a
-    confusing bare 413", as the reason for it; it was fixed on the one
-    route that prompted it.
-  - `from-documents-with-research` and the two research routes also keep
-    `/api/`'s 60 s `proxy_read_timeout`, against 154 s for the generate
-    above. By the config they would get a 504 while the backend carries
-    on. Not measured. **Measured 2026-12-01, and fixed:** "The
-    with-research generate timed out at 60 s on live", above.
-  - **It is a broken feature on live, not a capacity risk,** which is why
-    it is first. It is tied to the next finding: raising the limit for
-    every route before uploads stream turns that one on for every route.
-- **Every upload handler reads the whole file into memory. That is how a
-  deployment falls over on a busy day, with no attacker needed** (the
-  brief, 2026-11-19; the ceiling corrected the same day).
-  - **The app's 50 MB cap does not protect memory at all.** It is checked
-    after the read (`data = file.file.read()`, then `len(data)`), so the
-    handler already holds whatever arrived before it refuses.
-  - **The ceiling is nginx's limit times concurrency.** nginx's
-    `client_max_body_size` is the only thing that bounds one request.
-    Forty concurrent uploads at 105 MB hold 4.2 GB, against about
-    2 GB free on wl-util-1 (3 GB total). An earlier wording here, at
-    50 MB, put it at 2 GB.
-  - **Since `upload-body-limit` the bound is each route's own** (the entry
-    above). Forty concurrent evidence uploads can hold about 2 GB, against
-    about 2 GB free: the ceiling this item exists for is now reachable on
-    live by evidence uploads alone, which is why streaming is next.
-    `from-documents`' 101 MB is msp_admin and consultant_admin only.
-  - **The guard until streaming: the backend has a memory limit**
-    (`backend-memory-limit`, 2026-11-19, Jarrod's request). What happens
-    at the ceiling mattered more than the number:
-    - **Before:** no container on live had a limit, so the host's OOM
-      killer would choose. Postgres's main process scored 669 against the
-      backend's 694, close enough to be chosen. Measured on live: 3.5 GB
-      total, 2.3 GB available, a 2 GB swap file, the backend at 212 MiB.
-    - **Now:** `mem_limit` 1g with `memswap_limit` equal, so the OOM is
-      the backend's own cgroup's. It kills the backend, which restarts,
-      and never reaches Postgres. Equal swap means no swap for the
-      container, so it is killed rather than thrashing the host's swap
-      under the database. `WINGRC_BACKEND_MEMORY` raises it on a larger
-      host. `tests/test_compose_memory.py` holds both settings.
-    - **Bench `wingrc_verify_mem` at `01d148a`, straight to the backend.**
-      One 50 MiB evidence upload: 201. Then thirty concurrent 50 MiB
-      uploads: 12 returned 201 and 18 lost their connection. Docker logged
-      `oom`, `die`, `start` for the backend: one restart, healthy after.
-      Postgres kept the same start time and 0 restarts, and answered
-      (13 evidence rows).
-    - **What it costs:** every request in flight on the backend fails
-      when it is killed, other people's included. That is a backend
-      restart instead of a database failure, not no failure. Streaming
-      remains the fix.
-    - **Raised to 1.5 GiB the same evening, sized by the heaviest real
-      request** (Jarrod: 1 GiB was sized against idle and an upload storm,
-      neither of which is the heaviest thing the backend does). Bench
-      `wingrc_verify_gen` at `b7b6894`: the production app in its own
-      process with a stand-in provider returning a maximum-size reply
-      (66 KB). The request was a generate with research: two 48 MB PDFs
-      (393k characters extracted, under the 600k cap so the model call is
-      reached) and four research pages.
-
-      | Run | Status | Process peak | Resident after |
-      |---|---|---|---|
-      | idle | | | 144 MiB |
-      | with research | 200, 18.0 s | 418 MiB | 373 MiB |
-      | the same again | 200, 17.8 s | 581 MiB | 398 MiB |
-      | documents only | 200, 9.6 s | 536 MiB | 490 MiB |
-
-      - About 440 MiB above idle per worst-case generate. Resident memory
-        ratchets: what `pypdf` parsing takes is not handed back.
-      - The model payloads are small by construction (a 600k-character
-        prompt, a 16,384-token reply), so the stand-in leaves out little.
-        Live's own high-water since 16:12 that day, through Jarrod's real
-        generate on an ordinary CRM, was 234 MiB.
-      - On live (idle about 210 MiB) one worst case peaks near 650 to
-        800 MiB, under 1 GiB but not far from it. A second at once, a
-        dozen evidence uploads beside it, or the ratchet would cross it.
-        1.5 GiB holds those. With the rest of the host's containers
-        (about 0.3 GB) and the OS, it stays inside 3.5 GB.
-      - The container's cgroup peak (1.27 GB) was not used: it counts page
-        cache, and the bench's PDF generation ran in the same container.
-      - **Deployed at `21632a6` (#135).**
-    - **Retention, settled: a plateau, not a leak** (Jarrod: three runs
-      cannot tell allocator arenas from a leak). Ten identical worst-case
-      generates back to back, bench `wingrc_verify_gen10` at `21632a6`:
-
-      | Run | RSS after | Peak during | Python objects |
-      |---|---|---|---|
-      | idle | 130 MiB | | 250,141 |
-      | 1 | 366 | 412 | 365,877 |
-      | 2 | 383 | 565 | 343,673 |
-      | 3 | 569 | 615 | 388,417 |
-      | 4 | 498 | 662 | 365,994 |
-      | 5 | 448 | 635 | 343,700 |
-      | 6 | 542 | 587 | 388,384 |
-      | 7 | 496 | 633 | 366,026 |
-      | 8 | 420 | 633 | 343,700 |
-      | 9 | 514 | 560 | 388,289 |
-      | 10 | 468 | 560 | 366,090 |
-      | then `malloc_trim(0)` | 468 → 370 | | 365,895 |
-
-      - RSS moves between 366 and 569 with no trend, and the peak stays
-        bounded (662 at most, 560 at runs 9 and 10).
-      - Python's object count repeats a three-run cycle instead of
-        growing.
-      - `malloc_trim` returned 98 MiB, which glibc's arenas had kept.
-        What stays above idle (about 116k objects) is fixed: the PDF and
-        document libraries imported on first use, and caches.
-      - So 1.5 GiB is ample, and "the ratchet" above was the allocator,
-        not a leak. On live, idling about 80 MiB higher, the worst peak
-        would be about 740 MiB.
-    - **The worker has a limit too: 1 GiB** (`WINGRC_WORKER_MEMORY`,
-      2026-11-19, Jarrod's decision). It runs the same image. Its
-      high-water on live was 138 MiB (scheduled jobs: the Liongard sync,
-      review cycles, digests).
-      - **Why now, not with the generate slice.** The first reason given
-        for waiting, the Liongard sync on a large client being
-        unmeasured, was the reason to set one (Jarrod). The guard exists
-        so an unmeasured path cannot take Postgres with it. With a limit,
-        it shows up as a worker restart, the failure he chose; without
-        one, as the database dying. A sync that needs more than 1 GiB is a
-        measurement he wants, not a surprise.
-      - **When generate becomes a background job** (the "Where this is
-        going" item above), that slice sets the number: the worker's idle
-        plus about 450 MiB per job it runs at once. One job at a time
-        fits 1 GiB; two need 1.5 GiB. **Set 2026-12-02:** the worker runs
-        one generate at a time, so 1 GiB stays. Not yet measured with a
-        real generate in the worker.
-  - **Corrected the same evening: 105 MB is one route's limit, not every
-    route's.** The wording above, written for #128, read
-    `client_max_body_size 105m` as the bound on every upload. It is set
-    only on `from-documents`, an msp_admin and consultant_admin route.
-    Every other route is held to nginx's 1 MB default (the finding
-    above), so on today's nginx the 4.2 GB needs forty concurrent
-    generates from that route, and forty evidence uploads hold about
-    40 MB. The bench reached its 49 MB uploads straight at the backend,
-    not through nginx, so it could not show this. The 4.2 GB is the
-    ceiling once the 1 MB limit is lifted, which is why the two are
-    taken together.
-  - The bench stopped at ten concurrent 49 MB uploads for this reason.
-  - On a host with less free memory than its busiest moment needs, memory
-    runs out. WinGRC does not choose what the kernel kills then, and the
-    backend is one process holding every request in flight.
-  - A busy day is enough: a customer's evidence-collection session,
-    several people uploading at once.
-  - The fix is to stream the upload to storage from Starlette's spooled
-    file, and to count bytes as they go so the cap refuses before the
-    whole file is read.
-  - `await file.read()` did the same before the first change, so this is
-    not new.
-- **Two first uploads into a fresh bucket race.** ✅ Closed 2026-11-23
-  by "The app reaches MinIO as root": the app no longer creates its
-  bucket, so no request can race to. Below the memory read:
-  it reaches only a fresh install's first concurrent uploads, and a
-  retry recovers it. `MinIOClient` runs `_ensure_bucket()` on every
-  request, as a head then a create. Two
-  requests that both find the bucket missing both create it, and the
-  loser raises `BucketAlreadyOwnedByYou`: one 500 in five, on the first
-  upload case of both branch runs (traceback kept from `_1119c`). It
-  predates this change, because `get_storage_client` was always a sync
-  dependency run in the threadpool. Live cannot reach it, because its
-  bucket exists. A fresh install's first concurrent uploads can. It also
-  costs a `head_bucket` round trip on every request that takes the
-  client.
-
-### The CI wait read the working tree -- found and fixed 2026-11-19
-
-Waiting on CI for #129, the command set `sha=a34a7b4ebe2` and then never
-used it. Its URL asked for `head_sha=$(git rev-parse HEAD)`, re-read on
-every poll, so when the branch changed mid-wait it watched whatever was
-checked out. a34a7b4 was re-checked by its fixed ID. Jarrod's reading:
-the same shape as the deploy gate matching a nested `"status":"ok"` and
-as `is_populated`, a signal that reports without checking the thing it
-claims to check.
-
-**`scripts/ci_wait.py <commit>`** replaces the one-liner:
-- it resolves the commit once, at start, to a full SHA, and never reads
-  the working tree again;
-- a run counts only when its `head_sha` equals that SHA;
-- it passes only when `backend`, `integration` and `image` each ran and
-  concluded `success`. A skipped job is a failure, and the run's own
-  conclusion is not read in place of its jobs'.
-
-`tests/test_ci_wait.py` feeds it a run for another commit and the
-skipped-image case. Its first use was `upload-body-limit`'s `9d25756`.
 
 ### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
 
@@ -19233,415 +20509,6 @@ anticipation, and the three entries below it, each its own decision: the
 overwrite of a status a person set, the met-without-evidence rule, and
 `assists`.
 
-### Activating a tool overwrites a status a person set -- fixed 2026-11-03: activation asks
-
-**Found 2026-11-02, settling the Tool Import wizard's gate. Fixed
-2026-11-03; the fix is the last part of this entry.**
-Of the four records filed that day (this one, the met-without-evidence
-rule, `assists`, and `candidate_state`), Jarrod's reviewer would look at
-this one first.
-
-**What happens.** A person sets an objective to `met` or
-`not_applicable` by hand, through the status menu on the assessment
-board. No tool covers it yet. Later a tool is activated whose baseline
-covers it. That tool is the objective's first contributor, and
-`assessment.py:contributor_added_status` sets the status to
-`pending_evidence` from whatever it was. The SPRS score is recomputed
-and falls by the control's weight. The same happens to `inherited`,
-`partial` and `needs_review`, and on a baseline version move that brings
-in a control the tenant had no contributor for (`engine.py`,
-`move_org_product_version`).
-
-**What it leaves on record:**
-
-- `control_state_history` gets a row reading "Magic loop: X activated",
-  from the person's status to `pending_evidence`;
-- the audit log gets one `org_product.activate` row, which names neither
-  the statuses it changed nor the score;
-- the person's earlier choice is still in its own `control_state.update`
-  audit row, but the objective no longer says it.
-
-**Two things this is.**
-
-- **Today's state rewriting yesterday's record,** which the product
-  names as an invariant (CLAUDE.md, "Product invariants"). A tool's
-  arrival is today's state. A person's `met` or `not_applicable` was a
-  judgement recorded yesterday. Activation replaces the judgement rather
-  than asking about it.
-- **"Adding a security tool lowered my score."** That is the kind of
-  behaviour that makes people stop believing the number. Nobody expects
-  coverage arriving to cost points. If the score moves for a reason
-  nobody can see on screen, the next move is distrusted too, including
-  the right ones.
-
-**Is it deliberate? The evidence says inherited, not chosen.**
-
-- **The stated design is narrower than the code.** CLAUDE.md's magic loop
-  section says activation flips objectives `not_met → pending_evidence`.
-  The code does it from any status.
-- **The guard was scoped to what was observed.** Before 2026-09-16
-  `_run_loop` overwrote status unconditionally. The multi-tool slice found
-  a second product's activation regressing a `met` objective, and fixed
-  it by checking for a prior contributor, because that was how the
-  observed case had become `met`. A `met` set by a person, with no
-  contributor, was not the observed case, and the entry does not mention
-  it.
-- **The docstring says the first-contributor branch preserves the old
-  behaviour.** `contributor_added_status` says a first contributor's
-  result is "identical to today's single-product magic-loop behavior".
-  That is the same blind overwrite the docstring, further on, calls a
-  defect.
-- **Only one case is tested.** `test_first_contributor_sets_pending_evidence`
-  covers `not_met`. Nothing tests `met`, `not_applicable` or `inherited`
-  meeting a first contributor, in either direction.
-- **The codebase's own answer elsewhere is `needs_review`.** When a
-  prior judgement may be stale, deactivation and reactivation use
-  `needs_review`, not `pending_evidence`: "MSP must re-confirm".
-
-**Is there a defensible reason?** Weighed, not dismissed:
-
-- **For a hand-set `met`:** there is a case that a tool's arrival is new
-  information. The evidence behind the old `met` may describe a different
-  implementation, and the tool brings evidence tasks of its own. That
-  argues for asking the person, which is `needs_review`, and for showing
-  the tool's tasks. It does not argue for dropping the judgement to
-  `pending_evidence` and taking the points.
-- **For `not_applicable`:** a tool covering a control does not make it
-  applicable. No reason found.
-
-**Jarrod's decision (2026-11-03): ask at activation.** When activating
-a tool would change an objective a person judged, the person is shown
-what is about to change and decides. Until that day this paragraph said
-nothing was proposed; it is kept below as written.
-
-> Nothing proposed yet. The design question is what activation does
-> with an objective that has a human judgement and no contributor.
-> Leaving it alone, `needs_review`, or asking at activation are all
-> possible, and the choice is Jarrod's. Whatever it is, the score and
-> the screen should say why they moved.
-
-#### What was built (2026-11-03)
-
-**Judged** means a first contributor meeting `met`, `partial`,
-`not_applicable` or `inherited` (`assessment.JUDGED_STATUSES`).
-`needs_review` is not asked about, because every answer leaves it
-`needs_review`. `not_met` and `pending_evidence` are the designed flow.
-
-**Every path that reaches `contributor_added_status`, and what each does:**
-
-| Path | Triggered by | A person present? | A judged objective |
-|---|---|---|---|
-| Activation, from the Tools panel | a person, `ProductCard`'s Activate | yes | asked: keep, or needs review |
-| Activation, by API with no `decisions` | an API token or a script | no | `needs_review` |
-| Reactivation after deactivation | the same two, through `activate_org_product` | as above | as above |
-| Baseline version move, a newly covered control | a person, "Move to vN" | yes, but not asked | `needs_review` |
-| `start_assessment`, for tools already active | a new assessment | n/a | none can exist: every state is seeded `not_met` first |
-
-No CLI command, scheduled job, sync or import reaches it (`git grep`,
-2026-11-03): `_run_loop` has three callers, and the version move is the
-only other caller of the status rule.
-
-**Where nobody is asked: `needs_review`.** It defers the question rather
-than answering it. It neither destroys the judgement nor silently keeps
-one that may be stale, and it is what deactivation and reactivation
-already do with a prior judgement. The version move is triggered by a
-person, so it could ask; it does not yet, and sets `needs_review`, as
-it already does for every claim a move changes. Since 2026-11-05 it
-says so afterwards (below).
-
-**The defaults on the screen, and why:**
-
-| Status | Default | Why |
-|---|---|---|
-| `met` | needs review | the tool is new information and brings evidence tasks of its own |
-| `partial` | needs review | the tool may complete it; a person should say so. It deducts either way |
-| `not_applicable` | keep | no reason was found that a tool covering a control makes it applicable |
-| `inherited` | keep | who satisfies the control does not change because a tool now runs |
-
-**One screen** (`ActivationAsk.tsx`) lists only the judged objectives,
-each with its status now and what it becomes, and the score. The score
-is the server's: the preview (`POST .../activation-preview`) runs the
-activation in a savepoint and rolls it back, once to find the judged
-objectives and once with the choices, and the request is rolled back as
-well. Each change of choice asks again, and Activate waits until the
-score shown is the one for the choices shown.
-
-**Cancel: activation does not happen.** Only the activate POST writes.
-A cancel, Escape, a click outside, a closed tab and a dropped connection
-all leave the product inactive and every status as it was. Answers
-that no longer match what is judged at confirm (a status changed, a
-judged objective added or gone) are refused with a 409 before anything
-commits, and the screen asks again.
-
-**The record names who decided.** A judged objective writes a
-`control_state.update` audit row: `decided_by: person`, the choice, and
-the person as actor when they answered; `decided_by: default` and the
-path when nobody was asked. Its history line says "Asked at X's
-activation: kept met, chosen by a person", or "...the default when
-nobody is asked", never "Magic loop" for a judgement.
-`org_product.activate` now carries the score before and after, whether
-anyone was asked, and every judged objective's from, to and decider.
-
-**The score, asserted** (`tests/test_activation_judgement.py`, a
-three-control fixture at 110 - 9 = 101): with AC.L2-3.1.2 (weight 3) met
-by hand, 104. The old code took it to `pending_evidence`, 101. Asked
-and kept, 104; asked and sent to review, or nobody asked, 101. The
-preview's stated score equals the score after confirming.
-
-**Bench (2026-11-03, `wingrc_verify_aa`, a restored copy of live).**
-Winsorlabs' assessment, with seven objectives set by hand, at -201:
-- RocketCyber: five asked (two met and one partial default to review,
-  inherited and not applicable to keep), AU.L2-3.3.8[a]'s needs_review
-  not asked. "SPRS stays at -201": each control has other objectives
-  still not met.
-- Datto RMM: its one objective, MA.L2-3.7.1[a] met. "SPRS goes from -201
-  to -204 (down 3)" by default; kept, it stayed -201.
-- Cancel and Escape: no `org_product`, no contributor, no audit row, every
-  status and the score as they were, read from the database.
-- Confirming: the statuses chosen, an audit row per judged objective
-  with the bench user as actor, and the activation row's score.
-- Mutation: with `inherited` dropped from the judged set, 4 database
-  tests and 4 pure ones went red. It also showed that the asked-path
-  test drew its cases from the set under test, so they shrank with it
-  and could not fail; they are now named literally.
-- Full suite 2022 passed; vitest 493; `tsc -b` and the build clean.
-- The bench screenshots were pointed to in a local temp directory,
-  which had been cleared by 2026-11-05. The bench host's copies
-  survived, and they are now in the version move's screenshot artifact
-  (the flake entry below). Bench screenshots now go in an artifact.
-
-#### The version move tells afterwards (2026-11-05)
-
-**Jarrod's decision: no dialog in this slice, and not silent either.**
-A person triggers a move, so `needs_review` appearing with no
-explanation is still a surprise. It is smaller than activation's
-`pending_evidence` was, but it is the same kind.
-
-**What it does.** The move's response lists every objective it left at
-`needs_review` (`set_to_needs_review`), each with its status before and
-why (`engine.MOVE_REVIEW_REASONS`):
-
-| Why | Means |
-|---|---|
-| `no_longer_covered` | the new version drops it; `still_covered` says whether another tool covers it |
-| `mapping_changed` | the new version classifies the control differently |
-| `judged_newly_covered` | the new version newly covers it, a person had judged it, and nobody was asked |
-
-The Tools panel shows that once, above the cards, until it is dismissed
-or the panel closes (`VersionMoveSummary.tsx`). The server gives the
-reasons as fields, and the client writes the sentences. A newly covered
-objective that went to `pending_evidence` is not listed: that is the
-designed flow. The list is held to the history the move writes:
-`test_version_move_tells_what_it_set_to_needs_review_and_why` requires
-every `needs_review` history row and nothing else.
-
-#### The score says why (2026-11-05)
-
-**Jarrod, on the two screenshots side by side:** one Met to Needs Review
-cost 3 points, and three downgrades (two Met, one Partial) cost nothing.
-Both were right, but the screen gave no way to know it, and read
-together they looked arbitrary. The entry exists because the score moved
-for reasons nobody could see; a number without its reason fixed half
-of that.
-
-**The cause, checked before it was written.** SPRS deducts per practice:
-a practice loses its whole weight when any objective is not `met` or
-`inherited` (`assessment.deducting_controls`, which `compute_sprs` now
-calls). On that bench, AU.L2-3.3.1 has objectives [a] to [f], and only
-[a] and [b] were set to Met, so it already lost its 5. AU.L2-3.3.2[a]
-was Partial, which deducts by itself. MA.L2-3.7.1's one objective was
-Met, so its practice scored, and the downgrade cost its 3.
-
-**What it says now.** The preview reads which practices deduct before,
-and again inside the savepoint after the choices
-(`engine.activation_preview`): each objective carries
-`practice_deducts_now`, and `practices_starting` names the practices
-that lose their points only after these choices. The client writes:
-- "SPRS stays at -201: AU.L2-3.3.1 and AU.L2-3.3.2 already score as not
-  met."
-- "SPRS goes from -201 to -204 (down 3): MA.L2-3.7.1 would score as not
-  met." with "AU.L2-3.3.1 already does." when both happen.
-
-A kept objective is not named; nothing about it changed.
-`test_preview_says_which_practices_already_deduct` holds both fields to
-the run that computes the score.
-
-### Responsibility had no human write path -- fixed 2026-11-18 (Jarrod's live walk)
-
-**What Jarrod found:** responsibility could not be set. It is
-`control_state.responsibility`, printed in the bundle's customer
-responsibility matrix and the SSP for every control, whatever its status:
-an assessor-facing compliance claim.
-
-**What the code showed** (checked, not taken from the brief):
-- **Seeded:** `customer_owns` (`_seed_control_states`, and
-  `backfill_missing_control_states`).
-- **Recomputed from the tools covering it,** on every contributor added
-  (`_run_loop`, not only the first), on deactivation when other tools
-  remain (`deactivate_org_product`), and three ways in a version move.
-  The brief listed activation and version move. Deactivation was a
-  fourth writer, and it is covered here too.
-- **No request body set it.** The `responsibility` field in
-  `routers/assessments.py` is on an output model.
-
-So it defaulted to Customer and moved only when a tool did.
-
-**The fix: a person sets it, and that is the source of truth.**
-- **`PUT …/control-states/{id}/responsibility`** (`engine.set_responsibility`):
-  - writes the value and marks it a person's
-    (`responsibility_set_by`/`_at`, migration 0075);
-  - writes a history row in the shape the engine already uses
-    (`previous_responsibility`/`new_responsibility`, with who and how);
-  - writes an audit row, `control_state.responsibility_set`, whose
-    `via` says whether it was typed or came from the RACI suggestion.
-- **Status and score do not move.** Responsibility is not scored.
-- **Gate: the MSP's side only.** `msp_admin`, `consultant_admin` and
-  `msp_engineer` (`RESPONSIBILITY_ROLES`), narrowed by the brief on
-  2026-11-18 from the first version's status-edit gate. The asymmetry
-  decides it:
-  - A customer setting "we own this" is a statement about themselves.
-  - A customer setting `provider_satisfies` would assert the MSP's
-    obligations, printed in the customer responsibility matrix an
-    assessor reads, made by the party it benefits, in a document the MSP
-    signs off.
-  - A status is a statement about the customer's own system, so status
-    editing stays open to `customer_poc`.
-
-  Responsibility crosses the boundary between two organisations, so it
-  is set on the MSP's side. `test_a_customer_may_set_a_status_but_not_responsibility`
-  holds the asymmetry. In the drawer, `customer_poc` sees the value
-  read-only, with no suggestion.
-- **Recorded, not built: a customer's say.** If customers should take
-  part, the honest shape is a suggestion they raise and the MSP accepts,
-  the same pattern as the RACI prompt, not a direct write.
-
-**Observation, recorded 2026-11-18 after the deploy (the brief's): the
-matrix reads as decided and was not.** On live, none of the 960 control
-states has a hand-set responsibility. Every value in the customer
-responsibility matrix is the seed default (`customer_owns`) or a tool's
-resolution.
-- **What an assessor reads:** "the customer owns this" on several hundred
-  objectives, because nobody chose, not because anybody decided.
-- **The same family as:**
-  - the readiness bars' RACI finding, where live's usage "shows the
-    default, not a decision" (2026-11-17);
-  - "The rule that nothing is met without evidence has no code behind
-    it": Met with nothing behind it.
-
-  In each, a value reads as a judgement and is a default.
-- **What `responsibility_set_by` does and does not do:** it tells a
-  chosen value from an unset one from 2026-11-18 forward. The column
-  says nothing about the 960 that predate it. History does: there was no
-  path to set responsibility before migration 0075, so each of the 960
-  is unchosen by construction, whatever anyone intended outside the
-  product. A null `set_by` on live today is therefore an accurate
-  "nobody chose" for every row. The screen does not yet say so anywhere
-  an assessor or reviewer would look; the drawer's "Not set by a
-  person" line is per objective.
-- **Not a defect and not a slice.** Before the first bundle goes to a
-  real assessor, those values should be deliberate. Whether that needs
-  more than a review pass before an assessment is Jarrod's call.
-- **The drawer** shows the value, who set it (or that nobody has: "the
-  default, or the tools covering this objective"), and a select to change
-  it.
-
-**Not derived from RACI; suggested from it.** Jarrod proposed deriving
-it: an MSP contact Responsible makes it Provider, both makes it Shared.
-The brief, and this slice, kept the instinct and declined the automation,
-for two reasons:
-- **It is the activation defect again.** A tool's arrival used to
-  overwrite a status a person set, and the fix was to ask. A RACI
-  assignment silently rewriting an assessor-facing claim is the same
-  shape, and would be the second instance.
-- **It would make a loop.** The drawer already suggests RACI contacts
-  from responsibility (`lib/raci.ts`'s `suggestedAffiliation`). If RACI
-  then set responsibility, each would derive from the other, and neither
-  would be the source of truth.
-
-So suggestions point both ways and only a person writes. **The
-suggestion's content is Jarrod's mapping** (`lib/raci.ts`'s
-`suggestedResponsibility`):
-- MSP contact(s) Responsible only → `provider_satisfies` (Provider);
-- MSP and customer contacts both Responsible → `shared`;
-- customer contact(s) Responsible only → `customer_owns`.
-
-Only R counts, and only the `msp` and `customer` affiliations. An mssp,
-government or other contact Responsible suggests nothing, because the
-mapping does not say what it means. **`external_system`** is an external
-authorized system that is responsible, such as a FedRAMP cloud provider
-(`assessment.py`). It has no RACI shape and is set by hand only. The
-suggestion is shown beside the control, as "You've made an MSP contact
-Responsible here. Set responsibility to Provider?", with Set and
-Dismiss. It writes only on Set. A RACI change through the API writes no
-responsibility (`test_a_raci_change_alone_never_writes_responsibility`).
-
-**The consequence most likely to be missed: tools must now ask.** Once a
-person can set it, a tool recomputing it would overwrite a human
-judgement, exactly what the activation slice fixed for status. Every
-recompute now goes through `engine._tool_responsibility`, with
-`assessment.tool_changed_responsibility` holding the rule:
-- **Nobody set it:** the tool's value, as before.
-- **A person set it and the tool agrees:** nothing to ask.
-- **A person set it and the tool differs, at activation:** asked. The
-  preview lists it beside the judged statuses (`responsibility`), on the
-  same screen, defaulting to **keep**. The confirm sends what was shown.
-  A value changed since, or one not answered, refuses as a status does
-  ("Nothing was activated"). The machinery is reused, not duplicated.
-- **A path nobody is asked in** (an API call that sends no answers, or a
-  new assessment's activations): **keeps the person's value** and records
-  the tool's in the history line. This is the status rule with the
-  opposite default. There an unasked path defers to `needs_review`;
-  there is no "needs review" responsibility, so the person's value
-  stands.
-- **Deactivation** with other tools remaining: keeps it.
-- **A version move does not ask** (its 2026-11-05 design is to tell
-  afterwards), so it keeps the person's value and lists it in
-  `responsibility_kept`. The summary says "kept at External system (set
-  by …); v2 says Provider". So the version-move path needed the same
-  rule, and it now tells rather than asks, as it does for status.
-
-**Verified:**
-- **Tests** (`tests/test_responsibility.py`):
-  - the rule, each case written out;
-  - the endpoint's write, history, audit row and unmoved score;
-  - the role gate for all five roles;
-  - the suggestion recorded as one;
-  - RACI never writes it;
-  - activation: nobody asked keeps; asked keep and take; the preview
-    asks and writes nothing; stale and unanswered answers refuse;
-  - a value nobody set still moves with the tool;
-  - deactivation and a version move keep it, and the move lists it.
-- **Frontend:** the suggestion rule, each case; the control shows the
-  suggestion and writes only on a click, as `raci_suggestion`; Dismiss
-  writes nothing; the activation dialog asks, defaults to keep, and sends
-  what was shown.
-- **Mutations, each seen red on the bench:**
-  - a tool ignoring who set it (8 red);
-  - "take the tool's" ignored (2);
-  - a stale answer accepted (1);
-  - a hand-set value not marked as a person's (13).
-- **Bench** (`wingrc_verify_1118r`, `e5776c7`, catalog and RocketCyber
-  seeded):
-  - step 4: 2189 passed;
-  - ruff clean;
-  - `tsc -b` clean, vitest 560, build clean;
-  - torn down; host lists unchanged.
-- **Walk at 1366×768,** on AU.L2-3.3.1[a] with the MSP contact
-  Responsible:
-  - the drawer read "Not set by a person: the default, or the tools
-    covering this objective" and offered "Set responsibility to
-    Provider?", having written nothing;
-  - External system was saved by hand ("Set by Bench Admin on …");
-  - activating RocketCyber, which would set Provider, asked first,
-    defaulting to keep, and wrote nothing while asking;
-  - activating with the default kept External system.
-- **The dialog's heading names what the person did** (fixed 2026-11-18,
-  the brief's note). It had said "would change an objective you judged"
-  even when only a responsibility was asked, which reads as wrong to
-  someone who set responsibility and nothing else. `askHeading` now says
-  "a responsibility you set", "an objective you judged", or both,
-  each case written out in `ActivationAsk.test.ts`.
-
 ### The version move could ask, as activation does -- not started
 
 **Recorded 2026-11-05. Not warranted yet.** Since the move now says
@@ -19679,419 +20546,6 @@ warranted:** when a move first brings a newly covered control onto an
 objective a person judged on a real tenant. That takes a baseline
 re-import that adds a control, and a tenant pinned behind it, so it is
 rare. The summary would say when it happens.
-
-### Evidence lost before anyone read it: three times, one shape -- recorded 2026-11-05
-
-**One unexplained frontend failure, kept as a data point.** On
-2026-11-03 at 15:20:54 UTC, on the bench (`~/bench/20261103-aa`,
-`node:24-alpine`), the first `vitest run` of the activation slice
-reported `Test Files 2 failed | 42 passed (44)` and `Tests 2 failed |
-491 passed (493)`.
-- **Identified:** one, `ProductCard.test.tsx`'s "asks the server for the
-  score of a new choice". The test file carried a mojibake ellipsis and
-  the component a real one.
-- **Unexplained:** the other. **Its file and test were never named.**
-  The run was piped through `| tail -8`, which kept the summary and cut
-  every `FAIL` line. A second run, filtered with `grep FAIL`, showed only
-  the ProductCard failure, so the other file passed on the second try.
-- After the mojibake fix, three later runs passed in full (493). That
-  makes it a flake with one data point, not a retired failure. The
-  precedent is the bundle-export nondeterminism, which passed per-file
-  verification and turned `main` red ("CI was red on `main` for six consecutive runs", Failure 2).
-- **If it happens again:** keep the whole output (`… > vitest.log
-  2>&1`, then read the log), and add that run here as the second data
-  point. Compare the file, the test and whether it was the first run
-  after `npm install`.
-
-**The second data point, 2026-11-23, and its output was cut the same
-way.** At 22:13 UTC, on the bench (`~/bench/s3a`, a fresh clone of
-`storage-scoped-account`, `node:24-alpine`), the first `npm test` after
-`npm install` reported `Test Files 1 failed | 57 passed (58)` and
-`Tests 1 failed | 616 passed (617)`. The slice changed no frontend file.
-- **Not named:** the file and the test. The command was the bench
-  guide's step 5 piped through `grep -E "Test Files|Tests "`, which kept
-  the two summary lines and cut every `FAIL` line. The instruction above
-  ("keep the whole output") was in this file and was not followed.
-- **What is known:** three runs after it, in the same tree without a
-  reinstall, each passed 617 of 617.
-- **What the two have in common:** each was the first run after a fresh
-  `npm install` in a new clone, on `node:24-alpine`, on wl-util-1. That
-  is two points, and both are the first run, which is also the only run
-  that pays the install's cold caches. It is a lead, not a cause.
-- **So the bench guide's step 5 now writes the run to a file before
-  anything reads it** (`vitest.log`), and the summary is read from the
-  file. A third data point will carry its name.
-
-**The hypothesis to test next time (Jarrod, 2026-11-24): the first
-vitest run after a fresh `npm install` in a new clone can fail one test,
-and the runs after it pass.** Two points are not a cause, but they are
-enough to state one that the next occurrence can confirm or rule out,
-rather than adding a third unexplained line:
-- **Every bench records which run it was.** Step 5's `vitest.log` is
-  the first run after the install by construction. If it fails, run
-  `npm test` once more in the same tree, to `vitest-2.log`, before
-  anything else.
-- **It is confirmed** by a failure in the first run that the second run
-  passes. Then read the `FAIL` lines for the mechanism, starting with a
-  timeout (`Test timed out in 5000ms`): the first run is the one that
-  transforms every file with cold caches, so a test near its time limit
-  is the likeliest shape.
-- **It is ruled out** by a failure in any run that is not the first
-  after an install, or by one that fails again on the second run. Then
-  the "first run" link was a coincidence, and the entry says so.
-- **A failure that is a timeout is fixed by the test, not by retrying
-  it:** raise that test's limit or remove what makes it slow. A retry
-  would hide the next one.
-
-**The runs since, each the first after a fresh install:**
-
-| Date | Bench | First run | Second run |
-|---|---|---|---|
-| 2026-11-26 | `health-storage-probe`, `0eb7429` | 59 files, 624 tests passed | not run (nothing failed) |
-
-A first run that passes neither confirms nor rules out the hypothesis.
-The hypothesis says a first run *can* fail, not that it always does.
-Each such run is a row, so the rate shows over time.
-
-**The output was not kept, and that has happened before.**
-- **2026-10-27, Q.0's load bench.** A run produced an HTTP 500. By the
-  time the backend log was read, the container had been recreated twice
-  (the swap to `main` and back), so the log was gone. The cause
-  (`QueuePool limit ... reached`) was recovered only by reproducing the
-  run and reading the log at once. That was lucky: the failure
-  reproduced.
-- **2026-11-03, the vitest run above.** The evidence was cut by a pipe at
-  the moment it was produced. It did not reproduce, so nothing recovers
-  it.
-- **2026-11-05: the scratch output from 2026-11-03.** The PR body
-  pointed to screenshots in a local temp directory, which had been
-  cleared two days later, along with the scripts and notes beside them.
-  The screenshots survived only because the bench host still had its
-  own copies. That was luck, not design, and nobody reviewing the PR
-  could have opened the path it gave.
-
-**The shape:** evidence that lives only where it was produced, a
-container's log, a terminal's tail or a temp directory, is gone by the
-time someone needs it. For the three cases:
-- **A failure's output** is written to a file in the bench directory
-  before it is filtered.
-- **A log** is read before anything recreates its container.
-- **Screenshots** go in an artifact, which can be reviewed from
-  anywhere.
-
-### Mojibake from a shell heredoc: where the check stops -- recorded 2026-11-05
-
-**The cause, each time:** UTF-8 text passed through a Windows code page
-on wl-dt26 and was written back, so each non-ASCII character became two
-or three (an em dash as `U+00E2 U+20AC U+201D`). The instances:
-- **2026-10-31:** 611628a's roadmap entry and the memory index. These
-  led to CI's `No mojibake` step (c28c563).
-- **2026-11-03:** `ProductCard.test.tsx`'s ellipsis, found by a failing
-  test on the bench before it was pushed (the flake entry above).
-- **2026-11-05:** the screenshot artifact's captions ("1366" and "768"
-  around a broken times sign, and a broken minus before 201), and again
-  in two memory files, one of them a line written that day. Jarrod
-  found the artifact's; the memory files were found looking for more.
-
-**Where the check stops.** It is worth knowing, not worth another check:
-- **Tracked files only.** An artifact, a memory file, a PR body or a
-  scratch script is none, and the artifact's came from a scratch script.
-- **Two signatures only:** the en or em dash and the arrow, the two seen
-  when it was written. The artifact's times sign (`U+00C3 U+2014`) and
-  minus (`U+00E2 U+02C6 U+2019`) are neither, so a tracked file carrying
-  them would also pass.
-
-**What did not catch it: reading it.** The Git Bash terminal decodes the
-damaged text back, so a damaged file printed with `grep` or Python can
-look right. The scratch script's captions printed as a correct times
-sign and minus, and the code points showed the damage. Check code points
-(`ord`), not what the terminal shows. The page now also declares its
-charset and carries character references, so it reads the same however
-it is decoded.
-
-**Later the same day, the ODP slice found more, in tracked files.**
-- **Three files, all from Claude's own slices.** `styles.css` line 2527
-  (a04bea1, the activation slice) and `test_scheduled_jobs_router.py`
-  line 201 (the snapshot slice) carried box-drawing rules damaged the
-  same way. Both had been merged to `main` and passed CI. The ODP
-  branch's own panel test carried four middle dots, appended through a
-  bash heredoc that day.
-- **Why CI passed them:** the box-drawing damage is `U+00E2 U+201D
-  U+20AC`, and the check's first signature needs `U+00E2` directly
-  before `U+20AC`. The check now also carries the four signatures seen
-  since it was written: box-drawing, middle dot, times and minus. It was
-  shown failing on the three files as they were, and passing once they
-  were repaired. A broader byte pattern was not used, because a real
-  "â" in prose would match it.
-- **A check run inline lied too.** The code-point check passed to
-  `py -3 -c` through Git Bash reported the damaged panel test clean. The
-  same check run from a file found it. A check of text encoding is run
-  from a file, never passed through the shell
-  (`.scratch/check_mojibake.py` was the one used, untracked). Heredocs
-  through `py -3 -` failed outright twice on JSX template strings, so
-  edits carrying non-ASCII text go through the Write and Edit tools.
-
-### The score treats not applicable as not met, and CLAUDE.md said it did not -- recorded 2026-11-05
-
-**Found while checking the activation dialog's score reason.**
-`compute_sprs` satisfies a practice only when every objective is `met`
-or `inherited`, so `not_applicable` deducts. That is deliberate and
-tested since the first engine commit (4f87cfd,
-`test_sprs_not_applicable_counts_as_unmet`: "the assessor must justify
-scoping out"). CLAUDE.md said since 2026-07-11 that `not_applicable`
-does not deduct. CLAUDE.md now states what the code does.
-
-**The open question is which is correct, and it is not settled here.**
-My understanding is that the CMMC scoring rule (32 CFR 170.24) scores a
-not-applicable objective as met. If so, every tenant with an N/A
-objective is scored low by that practice's weight. By the hard rule,
-that is checked against the authoritative text before any code moves,
-and a change would move live scores, so it would be its own slice with
-a dry run per assessment. Nothing changed.
-
-**Settled 2026-11-10: the regulation scores N/A as met, and the code now
-does.** See "N/A objectives stop deducting" below.
-
-### N/A objectives stop deducting -- fixed 2026-11-10
-
-**What was wrong.** `assessment.deducting_controls` satisfied a practice
-only when every objective was `met` or `inherited`. So a `not_applicable`
-objective cost its practice the whole weight. It had done so since the
-first engine commit (4f87cfd, 2026-06-30), and a test asserted it.
-
-**Worse than the wrong score: the bundle's scoring page disagreed with
-itself.** For any practice of `[N/A, met]`, `summary/scoring.html` said
-"Total deduction: 5" above "No deductions". That is not a wrong number.
-It is an assessor-facing page contradicting itself, and a page that does
-that loses the reader's confidence in every other number on it. Two
-things about it matter more than the scoring fix:
-- **Nobody had checked the scoring page against its own figures.** The
-  deduction table and the total came from two copies of the rule (the
-  table from `bundle_service._NON_PASSING`, the total from
-  `compute_sprs`), and no test compared them.
-- **It took an unrelated correction to find it.** It surfaced only
-  because the N/A fix moved one copy and not the other. Before that it
-  could have shipped in any bundle with an N/A objective.
-
-`test_bundle_scores_a_not_applicable_objective_as_met_on_every_page` now
-reads both off one rendered page. The two copies are still separate;
-see "The copies" below.
-
-**The authority, quoted.** eCFR text current as of 2026-10-22, re-read
-2026-11-10:
-- **32 CFR 170.24(b)(3):** "During an assessment, an assessment
-  objective assessed as N/A is equivalent to the same assessment
-  objective being assessed as MET."
-- **32 CFR 170.24(c)(2):** "For each requirement NOT MET, the associated
-  value of the security requirement is subtracted from the maximum
-  score". Deduction attaches only to NOT MET. And "The maximum score
-  achievable … is equal to the total number of CMMC Level 2 security
-  requirements", so an N/A practice stays in the maximum; it is not
-  removed from it.
-- **CMMC Assessment Guide, Level 2, Version 2.13, September 2024, p. 10:**
-  "Each assessment objective in NIST SP 800-171A must yield a finding of
-  MET or NOT APPLICABLE in order for the overall security requirement to
-  be scored as MET."
-- **Same guide, p. 11:** "A security requirement can be applicable even
-  when assessment objectives included in the security requirement are
-  scored as N/A. The security requirement is NOT MET when one or more
-  applicable assessment objectives is NOT MET."
-
-**Checking the guide's version.**
-- **The source:** dodcio.defense.gov refuses requests from wl-dt26
-  (403). The Wayback Machine's latest capture of
-  `dodcio.defense.gov/Portals/0/Documents/CMMC/AssessmentGuideL2.pdf`
-  is 2025-06-27, with the same content digest as its 2024-11 capture.
-- **What it says:** the cover reads "Version 2.13 | September 2024". The
-  two quotations are on printed pages 10 and 11 (PDF pages 18 and 19).
-- **What that leaves open:** no newer version turned up in a search. The
-  live page itself could not be read, so a version published after
-  2025-06 cannot be ruled out from here.
-- **So, for the next reader:** verified are the quoted text, its page
-  numbers, and that v2.13 was the published guide on 2025-06-27. Not
-  verifiable from this machine is whether it is still current. That is
-  as settled as it can be from here; a reader who can open dodcio's page
-  should check the cover.
-
-**An inference, not a quotation.** A practice whose objectives are *all*
-N/A is satisfied, by the same set membership, with no special case.
-Neither source says this outright. It is read from p. 10's "MET or NOT
-APPLICABLE" for each objective. Everything else in this entry is quoted.
-
-**The fix.** `assessment.SATISFYING_STATUSES` holds `met`, `inherited` and
-`not_applicable`, with the citations beside it. `deducting_controls` reads
-it. An objective with no status still counts as not met
-(`test_sprs_unknown_objective_defaults_to_not_met`; changing the default
-to met turns it red).
-
-**What the one line reached, and the copies found on the way:**
-- **The score** (`compute_sprs`, every `recompute_sprs`).
-- **The activation screen.** `deducting_controls` decides which practices
-  "already score as not met" (see below).
-- **The dashboard heatmap** kept its own `{"met", "inherited"}`, and its
-  docstring said it was the same rule `compute_sprs` uses. After the fix
-  it would have been false. It now reads `SATISFYING_STATUSES`. The radar
-  chart draws the heatmap's counts, so it follows.
-- **The assessment board's live score and weight tiers** were a third
-  copy, in `AssessmentBoard.tsx`. They moved to `frontend/src/lib/sprs.ts`,
-  whose test names the statuses.
-- **The bundle's scoring page** (above). `scoring.html` lists
-  deductions by each practice's rolled-up status. A practice of `[N/A,
-  met]` rolls up to `not_applicable`, which was never in `_NON_PASSING`,
-  so the table left it out. The score on the same page, from
-  `recompute_sprs`, deducted it. The table was right and the number
-  wrong. #94 moved the number, not the table: `_NON_PASSING` and
-  `_rollup_status` are still the bundle's own copy, which agrees with
-  `SATISFYING_STATUSES` today (its complement, under a worst-wins rank
-  that puts all three satisfying statuses on top). One test ties them,
-  for the N/A case only. Putting the bundle on the shared set is open,
-  not scoped here.
-
-**The copies, and why the brief named only one site.** The brief came
-from a grep for `deducting_controls` and its callers. Callers are
-findable by name; copies are not, because a copy calls nothing. All
-three copies above were found by reading. CLAUDE.md now says to search
-for a rule's content (the set, the constant, the values, and their
-complement), and the heatmap's docstring is in its list of universal
-claims that asserted the opposite of the code.
-
-**The activation screen's sentence.** Take a practice with one objective
-N/A and the others met:
-- **Before:** it deducted. Sending the N/A objective to review left the
-  score where it was, and the dialog said the practice "already scores as
-  not met".
-- **After:** the practice scores. The same choice costs its weight, and
-  the dialog says "SPRS goes from 106 to 101 (down 5): AC.L2-3.1.1 would
-  score as not met."
-
-Both halves come from the server's two runs, so the sentence stays true
-rather than merely compiling. That is held by
-`test_preview_a_not_applicable_objective_on_a_scoring_practice`, and its
-rendering by `ProductCard.test.tsx`.
-
-**The stored scores, corrected once, deliberately.** Otherwise a score
-changes only when something next recomputes it. The deployment would
-then hold corrected and uncorrected scores side by side, with nothing
-saying which is which.
-- **The command:** `wingrc sprs-rescore --reason …`, dry-run by default,
-  `--apply` to write.
-- **What it prints:** every assessment, with before, after and the
-  practices that stopped deducting.
-- **What it writes,** only where a score moves: the score, a new
-  `sprs_snapshot`, and an audit row `assessment.sprs_rescore`.
-- **The check:** a move is explained when the stored score plus the
-  weights of those practices equals the new score. Anything else prints
-  `UNEXPLAINED`, a finding rather than a rounding difference.
-
-**Before and after, on a bench copy of live.** Live's snapshot
-`20261110T031704Z`, restored into a throwaway stack built from the branch:
-
-| | assessments | not-applicable objectives | moved | unexplained |
-|---|---|---|---|---|
-| live copy | 2 | 0 | 0 | 0 |
-
-**Live has no not-applicable objective,** so nothing on live moves. Its
-640 objective rows are 605 not met, 28 pending evidence, 6 met and 1
-needs review. The correction matters for the next one, and for every
-other deployment.
-
-**To see a move,** the copy (never live) was given what a pre-fix
-deployment would hold: one single-objective practice, CA.L2-3.12.3
-(weight 5), set to N/A, with its stored score left where the old rule
-put it.
-- **The dry run:** -204 → -199 (+5), stopped deducting CA.L2-3.12.3,
-  explained.
-- **`--apply`:** wrote that, one audit row and one snapshot.
-- **A stored score set 3 points stale by hand** on the other assessment
-  printed `UNEXPLAINED`.
-
-**The command had a bug, found on that copy.** Its first version counted
-a practice as "stopped deducting" whenever it was N/A and did not deduct,
-even when the score had not moved. So the run after `--apply` flagged
-the corrected assessment `UNEXPLAINED`. It would have done the same for
-any assessment given an N/A objective after the fix. A score that does
-not move now names no practices
-(`test_a_second_run_finds_nothing_to_explain`). Live's own copy could not
-show this, having no N/A objective. The planted case did.
-
-**Real data proved nothing here.** A deployment with no N/A objective
-cannot exercise this fix at all: "0 moved, 0 unexplained" is what the
-old code would also have printed. Everything the bench showed about the
-command, the move, the explanation and the bug, came from a case
-planted in the copy.
-
-**What the correction must not rewrite, and how that was checked on the
-copy:**
-- **`sprs_submission`:** 1 row, a prior score recorded at onboarding,
-  with no assessment. The command never touches the table; `score` is
-  stored as a value (`models.SprsSubmission`). The row hashed the same
-  before and after `--apply`.
-- **Exported bundles:** the server stores none. A bundle is rendered per
-  request and returned (`routers/bundle.py`). What was exported is
-  recorded in its `bundle.export` audit row, which carries the score.
-  The copy's 9 such rows hashed the same before and after. A downloaded
-  bundle keeps the score it was exported with because it is bytes on
-  someone's disk. "Today's state never rewrites yesterday's record"
-  holds by construction here, and the hashes are the check that the
-  command did not reach either table.
-- **Earlier `sprs_snapshot` rows** hashed the same. The apply only adds.
-
-**The test that guarded the wrong behaviour.**
-`test_sprs_not_applicable_counts_as_unmet` ("the assessor must justify
-scoping out") is now `test_sprs_not_applicable_counts_as_met`, with a
-note saying what changed and citing 170.24(b)(3). It was not wrong to
-exist: it encoded an understanding nobody had checked against the
-regulation.
-
-New cases, with the statuses written out:
-- the mixed practice: N/A, met, and one not met, deducting in full;
-- the all-N/A practice;
-- the set itself, against every status;
-- a not-applicable objective through `PATCH`.
-
-**Mutation checks, each seen red:**
-- Removing `not_applicable` from the backend set turned four engine tests
-  red, at practice level (`deducting_controls`) and on the total
-  (`compute_sprs`).
-- Removing it from `lib/sprs.ts` turned all four of its tests red.
-
-**Also found by the bench, and fixed in the same PR.** The two tests in
-`test_health_gate.py` that read `deploy/deploy.sh` (#89, #90) failed in
-the backend image, which has no `deploy/`. They passed in CI, which runs
-from a checkout. `_gate()` already skipped there, and they now do too.
-Nothing had run the full suite in the image since #89. The gap is its
-own item: "CI tests a checkout, and nothing tests the image it ships".
-
-**The deploy step for the rescore was wrong as written.** Run as #94's
-PR body gave it, on live it connected as `wingrc_app`, and RLS hid every
-assessment: "0 assessment(s)". The step was stopped, re-run with the
-owner override, and read 2 assessments, 0 moved, 0 unexplained. See "A
-zero nobody checked" and "The bench runs as the owner" below.
-
-**Live walk: done (Jarrod, 2026-11-10).** On live, marking an objective
-Not Applicable improved the assessment's score. The walk stayed on the
-carried list in PR bodies until 2026-11-12, after it was done, and was
-closed then.
-
-**The first defect in this product found by checking an external
-authority, not by reading the code.** The code was self-consistent,
-tested since the first engine commit, and documented. The documentation
-was the truth. CLAUDE.md said from 2026-07-11 that `met`, `inherited` and
-`not_applicable` do not deduct, while the code deducted for N/A. That is
-the reverse of every drift found so far, where the prose went stale and
-the code was right.
-
-**On 2026-11-05 the only correct record was overwritten to match the
-defect.** The activation slice (036e442) found the disagreement and
-rewrote CLAUDE.md to match the code. It left the question open in the
-roadmap, but the one place in the repository that held the rule
-correctly was corrected toward the error. This was not drift. Drift is
-prose going stale on its own; this was a deliberate edit that removed
-the truth. From then until 2026-11-10, nothing in the repository stated
-the rule; the roadmap held it only as an open question. "The code is the truth, so make the prose match"
-is usually right in this repo, and here it was the mistake. A rule
-taken from an external authority is settled by that authority, not by
-whichever of code and prose looks more recent.
 
 ### What inherited means for the score is unchecked -- recorded 2026-11-10
 
@@ -20190,151 +20644,6 @@ configuration, reproduced:
 Not done in the fix that found it, by instruction. Recorded above the
 fix because it is the larger finding: one command was wrong, and the
 step meant to catch it could not.
-
-### The bench's teardown check verified less than it reported -- recorded 2026-11-19
-
-**What happened.** Since item S (2026-11-02), compose binds
-`${WINGRC_SNAPSHOT_DIR:-/var/lib/wingrc-snapshots/${COMPOSE_PROJECT_NAME}}`
-into the backend, and docker creates a missing bind source as root. So
-every bench `up` made a directory in `/var/lib`. On 2026-11-19 seven
-were there, all empty: `wingrc_verify_1118e`, `_1118f`, and `_1119a` to
-`_1119e`. They came from every bench of the event-loop measurement and
-the connection fix. Each of those runs ended with "host lists
-unchanged". The comparison covered containers, volumes and networks.
-The directories were outside what it compared, and its sentence said
-"host".
-
-**The confident-signal family, in our own verification discipline**
-(the brief, 2026-11-19). It is the family of "A zero nobody checked"
-below: an output that reads as an answer and verified less than it
-implies. The others were in the product or in deploy tooling. This one
-is in the check that stands behind "bench-verified", built to prove
-slices safe. "The bench runs as the owner" (2026-11-10) is a bench
-blind spot too. There the bench could not exercise RLS, and said so
-once found. Here the report claimed more than it compared.
-
-**Fixed, both halves (`docs/bench-stack-verification.md`):**
-- **Prevention:** step 2 makes `.bench/snapshots` in the clone and
-  points `WINGRC_SNAPSHOT_DIR` at it before the first `up`. A bench writes
-  nothing to `/var/lib`, which removes the cause rather than cleaning up
-  after it. Checked on a clone, without an `up`: compose's only host bind
-  source was `/var/lib/wingrc-snapshots/wingrc_verify_1119f` by default,
-  and the clone's `.bench/snapshots` with the line.
-- **Detection:** step 7 lists every host path compose binds, read from
-  `docker compose config` rather than from a list kept by hand. It
-  records each as present or absent before the first `up` and after
-  `down -v`, and diffs the two. Prevention stops this cause; detection
-  catches the next one. It has not yet run beside a bench `up`; the next
-  bench is its first run.
-
-**The doc told the next person to go around a file permission.** Step 7
-said to remove the directory through a container (`docker run --rm -v
-/var/lib/wingrc-snapshots:/s postgres:18 rm -rf …`). That works because
-the `docker` group is root-equivalent. On 2026-11-19 `claude` declined
-it ("What `claude` can do on wl-util-1", at the top of this file). The
-doc now says to ask Jarrod, and why: the capability exists and the
-permission does not, and the difference is the whole point.
-
-**The seven directories are Jarrod's to remove,** as `wladmin` with
-`sudo rmdir`, naming each. `rmdir` refuses a directory that is not
-empty, so it cannot take a snapshot by mistake. Live's directory is
-`wingrc`, which is not one of them.
-
-### A zero nobody checked: `sprs-rescore` on live -- fixed 2026-11-10
-
-**What happened.** #94's deploy step was
-`docker compose exec -T backend wingrc sprs-rescore …`. On live that
-connects as `wingrc_app` with no org set, so RLS hid every assessment,
-and the dry run printed "0 assessment(s), 0 moved, 0 unexplained". Live
-has 2. The step was stopped there, not applied. Re-run with the owner
-override, it printed 2 assessments, 0 moved, 0 unexplained, matching the
-bench, and `--apply` wrote nothing because nothing moved.
-
-**Why the deploy step was written wrong.** `docs/deployment.md` said the
-CLI connects as the owner through `WINGRC_DATABASE_URL`, with "(today)"
-in the table. That was written before the cutover and never revised.
-Since the cutover, that URL is `wingrc_app`. Now corrected there.
-
-**The rule: a command that counts tells "zero rows" from "zero visible
-rows".** Before a zero is trusted, it is checked against something
-known to be present that the same filter could not hide. A zero that
-was never checked against a known count is not an answer.
-
-**The fix.** `engine.every_tenant_assessments` is how
-`sprs-rescore` and `backfill-missing-control-states` now enumerate:
-- **The known count:** it counts assessments with `row_security = off`.
-  Under that setting Postgres raises for a role RLS would filter, rather
-  than filtering it, so the count is unfiltered or there is no count.
-  `snapshots.py` already dumps this way.
-- **The check:** the list must then match that count.
-- **On failure:** either failure raises `TenantRowsHidden`, and the CLI
-  refuses, printing the owner override.
-
-**The obvious check would not have worked.** "Count the orgs and refuse
-on zero" was the first suggestion. `organization` has no RLS policy, so
-the app role sees every org while every assessment is hidden. That check
-passes in exactly the case it exists for: it cannot fail.
-
-**Tests:**
-- **`test_rescore_as_the_app_role_refuses`** runs under
-  `SET ROLE wingrc_app`. Its precondition asserts the role sees zero
-  assessments, so the fixture reproduces live's zero.
-- **`…_with_one_org_set_refuses`** covers the quieter failure: one
-  tenant's assessments, a plausible list that is short.
-- **The count comparison** has its own test.
-- **The backfill** has the app-role test too.
-- **Mutation, on the bench:** making `every_tenant_assessments` return
-  whatever the role sees turns all four refusal tests red (three
-  rescore, one backfill), and restoring it turns them green. Full suite
-  in the image: 2064 passed, 19 skipped; ruff clean.
-
-**The family, and that it was built by us, knowing it.** This is a
-confident signal: an output that reads as an answer and verified less
-than it implies. The family has been named in this file since
-2026-10-26 (`/health`'s "confident-signal family"). Its last instance,
-the deploy gate, was fixed four days earlier (2026-11-06), and CLAUDE.md
-states it as a product invariant: a check must actually check. This one
-was written on 2026-11-10 by the same author as those entries (Claude),
-in a command built to make a correction *visible*. Knowing the
-pattern did not prevent producing it. Writing it down plainly is the
-point: naming a failure mode does not stop the next instance. A check
-that can fail, run on the configuration that ships, does.
-
-**Every CLI command, read for the same exposure.** "As the app role"
-means live's default: `wingrc_app`, no org set. The verdicts are read
-from the code, and only `sprs-rescore` was run on live.
-
-| Command | What it reads | As the app role | Verdict |
-|---|---|---|---|
-| `sprs-rescore` | every assessment | "0 assessment(s)" (seen on live) | **refuses now** |
-| `backfill-missing-control-states` | every assessment | "No assessments need backfilling" | **refuses now** |
-| `render --org` | one org's `scope_entity`; never sets the org | writes an **empty list workbook** and says "Wrote …" | **exposed, not fixed** |
-| `scope --org` | the same | prints nothing | **exposed, not fixed** |
-| `seed --org` | the same, then writes | the dry run lists every workbook row as new; `--apply` fails on RLS's check (loud) | **read half exposed** |
-| `reset-dev` | every tenant | previews zero rows, deletes none of the RLS tables | refuses outside `development`; exposed only on a dev box that cut over |
-| `wingrc-admin bootstrap-admin` | `user`, before it sets the org | its "already exists" check can never find a user | blind check; the unique constraint fails loudly instead |
-| `rotate-credential-keys` | `integration_connection` (no RLS) | correct; `--apply`'s pre-flight `pg_dump` fails loudly | no silent zero |
-| `seed-catalog`, `seed-baselines` | reference tables (no RLS) | correct | not exposed |
-| `lists-import`, `lists-seed-odp`, `review-cycles-detach-unattested` | one org, `--org-id`, set through `set_current_org` | correct | not exposed, by design |
-| `ssp-import-preview` (added by #97, after this table was written) | one org and assessment, `--org-id`, set through `set_current_org` | correct; a hidden assessment is refused, never read as one with no statements | not exposed, by design |
-| `snapshot-create`, `-restore`, `-verify` | every table | owner URL, `row_security = off` | not exposed, by construction (the pattern) |
-| `jobs-run-due`, `worker` | definer functions list orgs; `set_current_org` per org | correct | not exposed, by design |
-| `views` | no database | | |
-
-**Two more found on the way, also not fixed:**
-- **`--db-url` does nothing.** `seed-catalog`, `seed-baselines`,
-  `backfill-missing-control-states` and `rotate-credential-keys` set
-  `DATABASE_URL`, which `Settings` never reads (its prefix is `WINGRC_`).
-  Even the right name would be too late, since `db.py` builds its engine
-  when `cli.py` imports it. It is the override a reader would reach for
-  after this refusal, so the refusal names the working one instead.
-- **`scheduler.py`'s module docstring** says the worker and the CLI
-  connect "via the same `db.py:SessionLocal`, the owner role". Since
-  the cutover, that is `wingrc_app` on live.
-
-`render` matters most of the open ones. It is a list an assessor or
-customer is handed, and as the app role it is an empty one, with
-nothing saying why.
 
 ### Importing implementation statements from a customer's SSP -- planned 2026-11-10; preview built; cell fidelity built 2026-11-11; write path and review session built 2026-11-18
 
@@ -21215,6 +21524,8 @@ sequence, as one document, as a reader will.
 
 ### The ODP list: Rev 3's organization-defined parameters, as a template -- built 2026-11-05
 
+**Open (2026-12-03):** the list is built. Not built: the per-row mark for an identifier a revised memo drops ("Not built", below), needed before the first revised memo is seeded.
+
 **What Jarrod asked for.** A list of the organization-defined parameters
 (ODPs) in NIST SP 800-171 Rev 3, four columns, seeded as template content,
 which a tenant adopts and fills in. Built on branch `odp-list`; migration
@@ -21544,291 +21855,6 @@ linked list changes no control status or score (L.4).
 - **Teardown:** the host's lists match their before-lists; live was
   untouched.
 
-### A person's paragraphs ran together in the SSP -- fixed 2026-11-12
-
-**The defect.** An implementation statement is plain text, typed into a
-textarea. The bundle escaped it into one `<p>`, and HTML collapses every
-newline inside an element, so a statement typed in three paragraphs read
-as one run-on paragraph in `ssp/02_implementation.html` and in
-`system_security_plan.pdf`, which shares that body and its CSS. That is
-every hand-typed multi-paragraph statement in the document the product
-exists to produce, not only an imported one.
-
-**Why it was fixed as its own slice rather than filed.** #99 built
-paragraph fidelity into the SSP import, and the renderer then threw it
-away. A pipeline that keeps structure on the way in and drops it on the
-way out is worse than one that never kept it: the care is invisible and
-the loss looks intended (Jarrod).
-
-**The fix: `bundle_service._text_html`.**
-- A blank line starts a new `<p class="txt">`. Several blank lines, or a
-  blank line holding spaces or tabs, are one break.
-- A single newline is a `<br>`. Windows and old-Mac line endings are read
-  as newlines.
-- `.txt` sets `white-space: pre-wrap`, so spaces are kept. That is what
-  shows a nested item's indent: the import writes two spaces per level.
-- Nothing is interpreted. `- ` is text, not a list, and `**` is two
-  asterisks. A statement is plain text; a document body is Markdown
-  (`markdown_doc.py`), and the two are not merged here.
-- A statement's status tag goes inside its last paragraph, where it sat
-  before.
-
-**Which fields, and how they were found.** Every `_esc(` in
-`bundle_service.py` was read, and each field checked against how it is
-entered. The fix covers each multi-line field the bundle prints:
-- the implementation statement (`ControlDrawer.tsx`'s textarea);
-- the system description's three narratives: 1.2 System Description,
-  1.5 Authorization Boundary and 1.7 CUI Flow (`SystemDescriptionForm.tsx`'s
-  three textareas), on the same page shape;
-- a SPRS filing's note (`SprsSubmissionsPanel.tsx`'s textarea), in
-  `summary/scoring.html`'s table;
-- a finding's description, a `Text` column, in `summary/outstanding.html`'s
-  table. No screen was found that writes it with a textarea, but nothing
-  stops an API caller from sending newlines.
-
-Left as they were, each a single line where it is entered: the
-requirement and objective text (the catalog), an evidence reference's
-location, and an external connection's description (an input, not a
-textarea).
-
-**The app has the same defect in one place, recorded, not fixed.**
-The statement and the three narratives appear in the app only in their
-textareas, which keep newlines. But `SprsSubmissionsPanel.tsx` shows a
-filing's note in a plain `<div>` (the current filing) and `<td>` (the
-history), so a note's line breaks collapse on that screen too. It is
-outside this slice, which is the bundle.
-
-**No existing artifact changes, checked rather than assumed.** "Today's
-state never rewrites yesterday's record" is the rule this would brush
-against if the server kept bundles. It does not:
-- `routers/bundle.py` returns the ZIP in the response body. Nothing in
-  the export path calls `upload_file` or `put_object`.
-- The export's record is its `bundle.export` audit row, holding the
-  artifact log's file name and hash. Nothing reads either back to
-  re-render or compare.
-- Snapshots (item S) hold the database and the object store, and
-  neither holds a bundle.
-
-So a bundle exported before this keeps its bytes wherever its recipient
-keeps it, and its audit row's hash still matches them. Only a bundle
-generated after this ships looks different. A re-export of the same
-assessment is a new record of today, with its own row and hash.
-
-**Tests** (`tests/test_bundle_text.py`, 12, no database). Each asserts
-the exact HTML: two paragraphs with the tag in the last; a line break; the
-import's bulleted body; a nested item's indent and the `pre-wrap` rule
-that shows it; line-ending and blank-line variants; escaping; a body of
-only newlines; each of the three narratives and their "Not provided.";
-a finding's description; a filing's note; and that no raw newline is
-left inside a rendered paragraph.
-
-**Mutations, each seen red:**
-- the statement back to one escaped `<p>`: 7 red;
-- the CUI flow narrative back to one escaped `<p>`: 2 red;
-- `pre-wrap` removed: 1 red;
-- paragraphs joined with `<br><br>` inside one `<p>`: 5 red;
-- a finding's description back to plain escaping: 1 red.
-
-**Bench (wl-util-1, 27dd57d).** The backend image rendered one
-hand-built snapshot twice, once with main's `bundle_service.py` mounted
-over the branch's: WeasyPrint keeps the paragraphs, the line breaks and
-the nested indent in the PDF. The before-and-after pages are an artifact
-(https://claude.ai/artifact/9oAKHeHJjwoMwizzwTVsQr). No new color or
-background, so there is no contrast to measure.
-
-### Snapshot retention kept about 7 of 14, while saying it kept 14 -- fixed 2026-11-06
-
-**Found 2026-11-06**, taking the snapshot before the #81–#88 deploy. The
-run printed `rotated out 20261103T025845Z (retention keeps 14)` while only
-7 snapshots existed.
-
-**The cause:** `snapshots.plan_space` kept
-`existing[len(existing) - (keep - 1):]`. Below `keep - 1` snapshots the
-start is negative, Python counts it from the end, and the "kept" list
-came out short. With `keep=14` and *n* already present:
-- **n ≤ 6:** nothing rotated.
-- **n from 7 to 12:** 2n − 13 rotated. At 7, one went; at 8, three.
-- **n ≥ 13:** correct.
-
-So a deployment settles at about 7 surviving snapshots, not 14, from the
-seventh one on. The cap check had the same defect: it counted the bytes
-of the short list, not the snapshots that actually stay.
-
-**What was lost, and what was not:**
-- **Restore points, not data.** A snapshot is a copy. The database and
-  object store it copied were never touched.
-- **Exactly one so far: `20261103T025845Z`**, Jarrod's first, taken by
-  hand. It was deleted at 14:00:57 UTC on 2026-11-06 by the run taken
-  before the deploy. This is reconstructed from the ids and the
-  arithmetic, because no snapshot log was readable. The cron's log path
-  in `docs/deployment.md` does not exist on the host. The runs before it
-  started with 3, 4, 5 and 6 snapshots and rotated none, and the 7 on
-  disk match `/health`'s count of 7 before the run.
-- **Not recoverable.** `rmtree`, same host, no other copy.
-- **Bounded:** under the bug, a deployment keeps about 7. It would have
-  started losing one or more every night from the next run on.
-
-**Correction to the premise as briefed:** the brief said the first
-nightly run after 2026-11-03 was already deleting one a night. It was
-not. Rotation only starts once 7 exist, which on live was the 2026-11-06
-14:00 run. The point it was making stands, though: the run said
-**"retention keeps 14"**. That was true about configuration (`keep` was
-14) and false about behaviour (it kept 7). The log line printed the
-setting, never the outcome, so it could not show the difference.
-
-**Rotation at keep, on live: both halves of the fixed retention have
-run in production (recorded 2026-11-17).** Below keep the fixed code
-takes the clamped path and rotates nothing, as the 2026-11-09 and
-2026-11-10 runs showed: 9 kept, then 10 at the 11-10 nightly run (its log
-line, read 2026-11-19), and 11 after that day's pre-deploy run. At keep
-it rotates exactly one
-per new snapshot. That half had first run on live by 2026-11-14, earlier
-than the brief that asked for this record supposed:
-
-- **Inferred from the ids, three nightly runs (2026-11-14, 11-15, 11-16),
-  confirmed by the log on 2026-11-19 (below):**
-  - 11-09's by-hand run left 9 sets;
-  - the nightly runs and a pre-deploy run on 11-10 through 11-13 brought
-    that to 14;
-  - each of the next three nightly runs added one and rotated one.
-  The three oldest of 11-09's sets, `20261103T030437Z`,
-  `20261103T031703Z` and `20261104T031704Z`, are gone, and `/health`
-  read 14 on 11-16. No line of those runs' output has been read: the cron
-  log path in `docs/deployment.md` does not exist on the host (2026-11-17,
-  checked again).
-- **Observed, 2026-11-17 02:14 UTC:** the snapshot taken before #103's
-  deploy printed `rotated out 20261105T031703Z` and `14 snapshot(s) kept
-  (keep is 14)`, with the output read as it ran
-  (`~claude/snap-pre103.log`). That is the first rotation on live with a
-  readable record. It is also the deletion predicted at the retention
-  check after #102 merged: "11-17 should delete `20261105T031703Z`." It
-  came from the pre-deploy run rather than the nightly one, because the
-  pre-deploy run came first.
-- **Inferred, the 2026-11-17 nightly run (03:17 UTC), confirmed by the
-  log on 2026-11-19:** `20261117T031704Z`
-  was added and `20261105T213011Z` is gone. At 13:38 UTC the directory
-  held 14 sets, `20261106T031704Z` to `20261117T031704Z`, and `/health`
-  read 14.
-
-**So the question raised on 2026-11-17 is closed:** the count reached 14
-and stays there, losing one set, the oldest, per new snapshot.
-
-**The cron log, read 2026-11-19: all four inferences confirmed, none
-contradicted.** The nightly runs were in root's crontab, logging to
-`/root/wingrc-snapshots.log` (#123). Jarrod copied it, readable, to
-`/tmp/wingrc-snapshots.root.log`. In each run the `rotated out` and
-`kept` lines print before that run's `snapshot` line.
-
-| Nightly run | Log: rotated out | Log: kept | The entry inferred |
-|---|---|---|---|
-| 11-13 | nothing | 14 | reached 14 |
-| 11-14 | `20261103T030437Z` | 14 | the same set |
-| 11-15 | `20261103T031703Z` | 14 | the same set |
-| 11-16 | `20261104T031704Z` | 14 | the same set |
-| 11-17 | `20261105T213011Z` | 14 | the same set |
-| 11-18 | `20261106T140057Z` | 14 | (after this entry) |
-| 11-19 | `20261110T172728Z` | 14 | (after this entry) |
-
-- **Before keep:** the 11-10 nightly printed 10 kept, 11-11 printed 12 and
-  11-12 printed 13. These are the counts the entry's "brought that to 14"
-  passes through.
-- **The one count the log sharpened:** this entry said "(9 kept, then
-  11)" for 11-09 and 11-10, without naming which 11-10 run. The nightly
-  printed 10, and the 11 followed that day's pre-deploy run. That run is
-  not in root's log, so its 11 is not read from it.
-- **The by-hand runs are not in this log,** which holds the cron's runs
-  only. 11-17's pre-deploy rotation stays recorded from its own output
-  (above).
-- **Root's line still ran on 2026-11-19 at 03:17.** The move to
-  wladmin's crontab is checked by the first 03:17 run that writes
-  `/home/wladmin/wingrc-snapshots.log` with no new run in root's log.
-  At 15:40 UTC on 11-19, that file did not yet exist.
-
-**The fix:** clamp the start at zero. `test_plan_rotates_only_beyond_keep_at_every_count`
-writes out the counts 0, 1, 7, 8, 12, 13, 14 and 15, with the expected
-rotation for each, rather than deriving them from `keep`.
-`test_plan_counts_every_kept_snapshot_against_the_cap_below_keep` holds
-the cap's half. Against the old line, 7, 8, 12 and the cap case fail,
-while 0, 1, 13, 14 and 15 pass on both, as they should. Every other
-computed slice index in `snapshots.py` was grepped. There is one other
-slice, `_first`'s `problems[:n]`, which starts at zero. The same pattern
-elsewhere, `document_diff.py`'s `run[len(run) - trail:]`, is reached only
-when the run is longer than `lead + trail + 1`, so its start cannot go
-negative.
-
-**The log line now says what the run did.** It counts the finished sets
-on disk after rotation, beside the setting:
-`8 snapshot(s) kept (keep is 14)`. The count is read from the directory,
-not from the plan, so it reports the outcome even if the plan is wrong
-again.
-
-**First run of the fixed code: 2026-11-09 20:44 UTC, by hand.** The
-next scheduled run would have been the first, but the host was down
-from 2026-11-07 02:15 (item S). The run was predicted at 9 kept, none
-rotated, and that is what it did.
-
-### The deploy gate passed what it existed to refuse -- fixed 2026-11-06
-
-**What happened.** The 2026-11-06 deploy of `5db1201` printed this body,
-then `deployed 5db1201…`, and recorded it:
-`{"status":"incomplete", … "snapshots":{… "status":"ok" …}, "components":{… "worker":"unknown"}}`.
-The worker had not reported yet. A minute later `/health` was `ok` on all
-three components, so that deploy was fine. The gate was not.
-
-**The mechanism.** `deploy.sh`'s wait loop accepted a body when
-`grep -q '"status":"ok"'` matched it and the backend's commit matched.
-Item S (2026-11-03) added a `snapshots` block to the same `/health` body,
-with its own `"status":"ok"`. From then on, the first condition was true
-of every body on a deployment with a fresh snapshot. A split or
-incomplete deploy would have been reported as deployed, provided the
-backend was on the target commit.
-
-**Why this one is different from the rest of the list.** Per-component
-`/health` (2026-10-26) was built so that a split deploy could not read
-as `ok`, and the wait loop was its enforcement. Nobody edited the loop:
-**the snapshots block disabled it by landing beside it**, in a different
-slice, in a different file. Other failures in the confident-signal list
-were wrong when written (a static dict, a single `build` field), or
-changed by an edit to the check itself. This check was right, and stayed
-textually unchanged, while its meaning changed underneath it. **The guard
-had no test that could fail when its meaning changed.** A test of the
-grep's own text would have passed throughout. Only a test feeding it a
-body shaped like the real one could fail. So this is filed as an
-unguarded guard, not as another grep bug, even though the grep is how it
-happened.
-
-**The fix:**
-- **`deploy/health-gate.sh`** parses the body as JSON. It exits 0 only when
-  the top-level `status` is `ok` and backend, nginx and worker each
-  report the target commit. `deploy.sh`'s loop asks it and nothing else.
-- **`tests/test_health_gate.py`** feeds it the body live returned above,
-  a `split` body and an `incomplete` one. Each carries a nested
-  `"status":"ok"`, which a precondition asserts is there, and each is
-  sent both pretty and compact. The gate must refuse all of them. It also
-  refuses an empty body, an HTML 502, a body whose only `status` is
-  nested, and a JSON array. A second test checks that the loop calls the
-  gate and greps no `status` text.
-- **Mutation-checked both ways.** Making the gate grep the body turns 5
-  tests red, including the live body. Reverting the loop to the old grep
-  turns the loop test red.
-
-**Also corrected:** `docs/deployment.md` said "`deploy.sh` waits on
-`status`". That was true of the intent and false of the grep for three
-days. CLAUDE.md's note that the loop's `grep -q` was SIGPIPE-safe is gone
-with the grep.
-
-**Deploying this changes `deploy.sh`.** The running copy has the re-exec
-check (since 660e113), so the target's copy, with the gate, runs that
-same deploy.
-
-**The wait is logged, one line per try, with the gate's reason (#90).**
-Its first live run was 2026-11-10's deploy of `0d7cd1d`. The record
-holds `try 1, 0s: refused: status incomplete: … worker unknown`, then
-`try 2, 5s: accepted`. The worker reports its commit about five seconds
-after the other two. That window had always been there and nothing
-showed it. The logging was built to make such a window visible, and the
-first window it showed was this one.
-
 ### The rule that nothing is met without evidence has no code behind it
 
 **Found 2026-11-02. Recorded, not scoped.** CLAUDE.md's first hard rule
@@ -21975,15 +22001,26 @@ either way.
 
 ## Sequencing
 
-```
-Document library (N)
-```
+**The order, decided 2026-12-03 (Jarrod), so it is not reopened at
+every planning session:**
 
-(The Personnel connector row that used to hang off this diagram — "→
-Personnel connector pull (Liongard / M365 → contacts)" — has been removed.
-It never actually depended on the document library; see this file's own
-Done section, "Personnel connector — Liongard identities → contacts
-import", for the correction and the real dependency.)
+1. Tool Import T.2 (`docs/PLAN-tool-import.md`);
+2. Tool Import T.3;
+3. the kiosk ("Kiosk pages: visitor sign-in");
+4. N, the document library (N.4 and N.5, `docs/PLAN-document-library.md`).
+
+**Waiting, and not to be proposed again until T.2, T.3 or the kiosk is
+done:** the rest of Q, O (the public docs site), R (deploy the scanned
+image) and Z (screen tests as a product-wide expectation).
+
+**Exceptions, taken in a gap between those slices.** They change what
+the SSP and the CRM assert, not what the product can do, so they are
+closed before a bundle goes to a real assessor:
+- "`coverage_basis = assists` is credited exactly like
+  `customer_system`";
+- "What inherited means for the score is unchecked";
+- "The rule that nothing is met without evidence has no code behind
+  it".
 
 ---
 
