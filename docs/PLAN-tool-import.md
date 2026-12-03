@@ -596,6 +596,36 @@ nearly every row is invalid.
     roadmap's Tool Import entry says what verification normalises, and
     that the model's source label is a claim H3 reads, not a verified
     fact.
+  - **What T.2 must hold, each with a test (Jarrod, 2026-12-03):**
+    - **Nothing in T.2 writes.** Accepting is T.3. The held-back
+      computation is the part that looks as if it should act, and it
+      does not. A test runs a full recommendation pass and asserts
+      that `baseline_control` is unchanged and that
+      `control_state.status` and the SPRS score have not moved.
+    - **yaml mode has no recommendation column**, not an empty one
+      (§9e). T.1 already keeps the two modes apart. A component test
+      renders yaml mode and asserts the column's header is absent.
+    - **Each request in a test starts with no org set and nothing
+      loaded** (`conftest._app_session`, since 2026-11-20). A test that
+      creates a row and then reads it back through a request reads it
+      in the request, never from the test's own session. Otherwise the
+      ORM's identity map can answer without RLS ever running, which is
+      how `/auth/set-password` stayed broken on live for seven weeks.
+      New tests on the recommendation path are where that comes back.
+    - **The quote is checked; the label is not.** H3 reads
+      `claimed_label`, the model's claim about whether a passage
+      describes the customer's systems or the vendor's own platform.
+      The code verifies that the quote exists in its source, and
+      nothing verifies the label. The roadmap entry says so ("The
+      model's label is a claim, not a verified fact"), and T.2's entry
+      keeps the two apart.
+    - **The recommendation is fields added to the existing call**, the
+      documents path first. That path is one call returning every
+      row, and research is one call per page, never one per row. A
+      richer response is still a longer one. So T.2's first bench step
+      logs `usage.output_tokens` and the call's duration on a real CRM,
+      with and without the new fields. The 300 s timeout and the
+      16,384 `max_tokens` are set from those numbers.
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
   - The migration; the apply checks; copying provenance forward on
     re-import.
