@@ -1284,9 +1284,13 @@ def jobs_run_due_cmd() -> None:
     the exact same scheduler.run_due_jobs() the `worker` command's loop
     calls; there is only ever one implementation of "what's due."
     """
+    from . import generate_jobs
     from .scheduler import run_due_jobs
 
     for outcome in run_due_jobs():
+        typer.echo(outcome)
+    # Queued baseline generates too (generate_jobs.py), one after another.
+    while (outcome := generate_jobs.run_next()) is not None:
         typer.echo(outcome)
 
 
@@ -1294,6 +1298,9 @@ def jobs_run_due_cmd() -> None:
 def worker(
     poll_interval: int = typer.Option(
         60, help="Seconds between checks for due jobs"
+    ),
+    generate_poll: int = typer.Option(
+        2, help="Seconds between checks for a queued baseline generate"
     ),
 ) -> None:
     """Long-running loop for the dedicated `worker` service
@@ -1310,9 +1317,9 @@ def worker(
     sleep between polls is cut short.
     """
     import os
-    import signal
     import time
 
+    from .generate_jobs import StopOnSignal, WorkerStopping
     from .health import worker_application_name
     from .scheduler import run_due_jobs
 
@@ -1321,25 +1328,56 @@ def worker(
     # from pg_stat_activity (health.py). Set before the first connection.
     os.environ["PGAPPNAME"] = worker_application_name(os.environ.get("WINGRC_BUILD_SHA", "unknown"))
 
-    stopping = False
+    # A baseline generate (generate_jobs.py) is checked for every
+    # generate_poll seconds and run to its end; scheduled jobs every
+    # poll_interval. A signal during a generate raises WorkerStopping
+    # inside it, so the job is recorded as stopped by a deploy.
+    signals = StopOnSignal()
+    signals.install()
 
-    def _request_stop(signum, frame) -> None:
-        nonlocal stopping
-        stopping = True
-
-    signal.signal(signal.SIGTERM, _request_stop)
-    signal.signal(signal.SIGINT, _request_stop)
-
-    typer.echo(f"wingrc worker starting (poll_interval={poll_interval}s)")
-    while not stopping:
-        for outcome in run_due_jobs():
-            if outcome["outcome"] != "not_due":
-                typer.echo(outcome)
-        for _ in range(poll_interval):
-            if stopping:
+    typer.echo(
+        f"wingrc worker starting (poll_interval={poll_interval}s, generate_poll={generate_poll}s)"
+    )
+    next_due_check = 0.0
+    while not signals.stopping:
+        if time.monotonic() >= next_due_check:
+            for outcome in run_due_jobs():
+                if outcome["outcome"] != "not_due":
+                    typer.echo(outcome)
+            next_due_check = time.monotonic() + poll_interval
+        try:
+            outcome = signals.run_generate()
+        except WorkerStopping:
+            break
+        if outcome is not None:
+            typer.echo(outcome)
+            continue
+        for _ in range(generate_poll):
+            if signals.stopping:
                 break
             time.sleep(1)
     typer.echo("wingrc worker stopping")
+
+
+@app.command(name="generate-jobs-open")
+def generate_jobs_open_cmd() -> None:
+    """Print the baseline generates queued or running, one line each, and
+    nothing when there are none. deploy.sh prints them as a warning before
+    it restarts the worker, which ends a running one (generate_jobs.py).
+    Reads only."""
+    from . import generate_jobs
+    from .db import SessionLocal
+
+    session = SessionLocal()
+    try:
+        for j in generate_jobs.open_jobs_summary(session):
+            step = f", {j['step']}" if j["step"] else ""
+            typer.echo(
+                f"{j['product_key']}: {j['status']}{step} "
+                f"({j['steps_done']} of {j['steps_total']} model calls done)"
+            )
+    finally:
+        session.close()
 
 
 @app.command()

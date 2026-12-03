@@ -1,4 +1,4 @@
-import type { ActivationChoice, ActivationPreview, ActivationResult, JudgedDecision, MoveVersionResult, ApiTokenRow, ArchivedEvidenceSection, AssetApproval, Assessment, AuditLogPage, AuthUser, BaselineControlDraft, BaselineImportPreview, BaselineImportResult, Contact, ControlStateRow, CreatedApiToken, DashboardData, EnvironmentData, DiagramUpload, DocumentIngestResult, DryRunResult, EvidenceRow, EvidenceTaskRow, FetchUrlsResult, Framework, IntegrationConnector, InvitedUser, LiongardContactSelection, LiongardEnvironmentMapping, LiongardEnvironmentOption, LiongardIdentityListResult, LiongardImportResult, LiongardUnmapResult, MembershipGrantResult, MfaEnrollData, MspOrg, OnboardingStatus, Org, OrgProfile, PasswordResetIssued, PractitionerNotesUpdate, ProductDetail, ProductDocumentItem, ProductFootprintRow, AssetApprovalResult, LiongardSyncResultDetail, LiongardSyncResultRow, ProductLibraryItem, ProductMetaDraft, ProductPublishState, ProductRow, ProductVersionItem, RaciAssignmentRow, ReviewCycle, ReviewCycleDetail, ReviewCycleFlag, ReviewCycleReviewer, ScheduledJob, ScopeChange, SnapshotStatus, DeploymentWarnings, TlsExpiry, ScopeEntity, SessionRow, SprsSubmission, StatementRow, StepUpIn, SystemDescriptionData, UrlSuggestion, UserAccess, UserDirectoryEntry, UserRow, DocumentApprovalRow, DocumentRow, DocumentDetail, DocumentVersionRow, DocumentVersionDetail, DocumentDiff, DocumentHistory, DocumentSaveConflict, DocumentType, ListViewData, ListViewSummary, LibraryListDetail, LibraryListSaveConflict, LibraryListSummary, LibraryListVersion, ListImportReport, LibraryListCreate, ListTagEvent, AdoptResult, TakeTemplateResult, ListEvidenceCandidate, ListEvidenceLink, ListEvidenceStatus, ListLinkEvent, TagRemovalCheck, DocumentEvidenceCandidate, DocumentTagsAdded, SspConflict, SspDecisionIn, SspImportSummary, SspImportView, ResponsibilityChoice, ResponsibilityDecision } from "./types";
+import type { ActivationChoice, ActivationPreview, ActivationResult, JudgedDecision, MoveVersionResult, ApiTokenRow, ArchivedEvidenceSection, AssetApproval, Assessment, AuditLogPage, AuthUser, BaselineControlDraft, BaselineImportPreview, BaselineImportResult, Contact, ControlStateRow, CreatedApiToken, DashboardData, EnvironmentData, DiagramUpload, DocumentIngestResult, DryRunResult, EvidenceRow, GenerateJob, EvidenceTaskRow, FetchUrlsResult, Framework, IntegrationConnector, InvitedUser, LiongardContactSelection, LiongardEnvironmentMapping, LiongardEnvironmentOption, LiongardIdentityListResult, LiongardImportResult, LiongardUnmapResult, MembershipGrantResult, MfaEnrollData, MspOrg, OnboardingStatus, Org, OrgProfile, PasswordResetIssued, PractitionerNotesUpdate, ProductDetail, ProductDocumentItem, ProductFootprintRow, AssetApprovalResult, LiongardSyncResultDetail, LiongardSyncResultRow, ProductLibraryItem, ProductMetaDraft, ProductPublishState, ProductRow, ProductVersionItem, RaciAssignmentRow, ReviewCycle, ReviewCycleDetail, ReviewCycleFlag, ReviewCycleReviewer, ScheduledJob, ScopeChange, SnapshotStatus, DeploymentWarnings, TlsExpiry, ScopeEntity, SessionRow, SprsSubmission, StatementRow, StepUpIn, SystemDescriptionData, UrlSuggestion, UserAccess, UserDirectoryEntry, UserRow, DocumentApprovalRow, DocumentRow, DocumentDetail, DocumentVersionRow, DocumentVersionDetail, DocumentDiff, DocumentHistory, DocumentSaveConflict, DocumentType, ListViewData, ListViewSummary, LibraryListDetail, LibraryListSaveConflict, LibraryListSummary, LibraryListVersion, ListImportReport, LibraryListCreate, ListTagEvent, AdoptResult, TakeTemplateResult, ListEvidenceCandidate, ListEvidenceLink, ListEvidenceStatus, ListLinkEvent, TagRemovalCheck, DocumentEvidenceCandidate, DocumentTagsAdded, SspConflict, SspDecisionIn, SspImportSummary, SspImportView, ResponsibilityChoice, ResponsibilityDecision } from "./types";
 
 const BASE = "/api";
 
@@ -105,6 +105,27 @@ async function send<T>(path: string, method: string, body?: unknown): Promise<T>
   }
   if (!r.ok) throw new ApiError(detailText(d, `${r.status} ${r.statusText}`), r.status);
   return payload as T;
+}
+
+/** A generate refused because one is already queued or running for the
+ * tool. Carries that job's id, so the screen can open it. */
+export class GenerateInProgressError extends ApiError {
+  jobId: string;
+  constructor(message: string, jobId: string) {
+    super(message, 409);
+    this.jobId = jobId;
+  }
+}
+
+async function generateStart(url: string, form: FormData): Promise<GenerateJob> {
+  const r = await fetch(url, { method: "POST", body: form, credentials: "include" });
+  const payload = await r.json().catch(() => ({}));
+  const d = payload.detail;
+  if (r.status === 409 && d && typeof d === "object" && "job_id" in d) {
+    throw new GenerateInProgressError(String(d.message), String(d.job_id));
+  }
+  if (!r.ok) throw new ApiError(detailText(d, `${r.status} ${r.statusText}`), r.status);
+  return payload as GenerateJob;
 }
 
 /** An SSP import row whose objective already has a statement (read when
@@ -1225,9 +1246,12 @@ export const api = {
     return r.json() as Promise<BaselineImportPreview>;
   },
 
-  applyBaselineImport: async (file: File): Promise<BaselineImportResult> => {
+  // generateJobId: the generate the reviewed YAML came from, which applying
+  // closes (its documents become the tool's attached documents).
+  applyBaselineImport: async (file: File, generateJobId?: string): Promise<BaselineImportResult> => {
     const form = new FormData();
     form.append("file", file);
+    if (generateJobId) form.append("generate_job_id", generateJobId);
     const r = await fetch(`${BASE}/admin/products/import/apply`, { method: "POST", body: form });
     if (!r.ok) {
       const body = await r.json().catch(() => ({}));
@@ -1246,20 +1270,24 @@ export const api = {
   // (coverage_basis in particular -- the pipeline always leaves it unset),
   // re-checks via previewStructuredBaselineImport, then applies via
   // applyBaselineImport using the latest server-serialized `yaml`.
-  ingestBaselineFromDocuments: async (
-    files: File[],
-    productKey: string
-  ): Promise<DocumentIngestResult> => {
+  //
+  // Since 2026-12-02 this starts a job the worker runs and returns it at
+  // once (backend/app/generate_jobs.py); poll getGenerateJob for its result.
+  startBaselineGenerate: async (files: File[], productKey: string): Promise<GenerateJob> => {
     const form = new FormData();
     for (const f of files) form.append("files", f);
     form.append("product_key", productKey);
-    const r = await fetch(`${BASE}/admin/products/import/from-documents`, { method: "POST", body: form });
-    if (!r.ok) {
-      const body = await r.json().catch(() => ({}));
-      throw new Error(detailText(body.detail, `${r.status} ${r.statusText}`));
-    }
-    return r.json() as Promise<DocumentIngestResult>;
+    return generateStart(`${BASE}/admin/products/import/from-documents`, form);
   },
+
+  getGenerateJob: (jobId: string) => send<GenerateJob>(`/admin/products/generate-jobs/${jobId}`, "GET"),
+  listGenerateJobs: () => send<GenerateJob[]>("/admin/products/generate-jobs", "GET"),
+  cancelGenerateJob: (jobId: string) =>
+    send<GenerateJob>(`/admin/products/generate-jobs/${jobId}/cancel`, "POST"),
+  retryGenerateJob: (jobId: string) =>
+    send<GenerateJob>(`/admin/products/generate-jobs/${jobId}/retry`, "POST"),
+  discardGenerateJob: (jobId: string) =>
+    send<GenerateJob>(`/admin/products/generate-jobs/${jobId}/discard`, "POST"),
 
   // Structured counterpart to dryRunBaselineImport: takes the edited
   // {product, controls} draft directly as JSON (no YAML round-trip on the
@@ -1309,26 +1337,19 @@ export const api = {
     return r.json() as Promise<FetchUrlsResult>;
   },
 
-  // Re-runs document ingestion for an EXISTING product with the given
-  // already-fetched research documents (see fetchResearchUrls) added.
-  // Writes nothing -- same dry-run discipline as ingestBaselineFromDocuments.
-  ingestBaselineWithResearch: async (
+  // Starts a re-generate for an EXISTING product with the given
+  // already-fetched research documents (see fetchResearchUrls) added, as a
+  // job the worker runs. Writes nothing to the library -- same dry-run
+  // discipline as startBaselineGenerate.
+  startBaselineGenerateWithResearch: async (
     productId: string,
     files: File[],
     researchDocumentIds: string[]
-  ): Promise<DocumentIngestResult> => {
+  ): Promise<GenerateJob> => {
     const form = new FormData();
     for (const f of files) form.append("files", f);
     form.append("research_document_ids", researchDocumentIds.join(","));
-    const r = await fetch(
-      `${BASE}/admin/products/${productId}/import/from-documents-with-research`,
-      { method: "POST", body: form }
-    );
-    if (!r.ok) {
-      const body = await r.json().catch(() => ({}));
-      throw new Error(detailText(body.detail, `${r.status} ${r.statusText}`));
-    }
-    return r.json() as Promise<DocumentIngestResult>;
+    return generateStart(`${BASE}/admin/products/${productId}/import/from-documents-with-research`, form);
   },
 
   listToolDocuments: (productId: string) =>

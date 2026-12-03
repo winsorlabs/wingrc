@@ -18070,7 +18070,137 @@ document approval and review states, and the onboarding approval queue.
 This item is the rule going forward, so the next slice inherits it rather
 than rediscovering it.
 
+### The baseline generate runs in the worker -- built 2026-12-02, branch `generate-background-job`
+
+**What changed.** The two generate routes (`import/from-documents` and
+`{id}/import/from-documents-with-research`) store the uploaded documents,
+write a `baseline_generate_job` row (migration 0080) and answer 202 at
+once. The worker makes the model calls and writes the result to the row.
+The wizard polls the row and opens the result for review, and apply names
+the job, which closes it (`app/generate_jobs.py`). No window applies to a
+generate any more, so the with-research timeout below is gone rather than
+moved.
+
+**The five answers it was built to (Jarrod, 2026-12-02):**
+- **While a job runs** the wizard shows the step, counted in model calls
+  ("Reading the documents", then "Web page 3 of 6: model call 4 of 7"),
+  and how long it has run. Cancel stops it before its next call; a call
+  already sent runs to its end.
+- **The page can be left.** Library > Tools lists every generate still
+  open, failed, or ready to review, and opening one opens the wizard on
+  it.
+- **A backend restart** does nothing to a job. **A worker restart** (every
+  deploy) ends the one it is running. The worker records it `failed`,
+  naming the step, as it stops (`WorkerStopping`, raised by its SIGTERM
+  handler inside the call). If it was killed first, the next worker records
+  it (`reconcile_orphans`, by the job's advisory lock). Nothing retries on
+  its own. Retry is a person's, and it resumes after the last call that
+  finished (`partial`). `deploy.sh` prints the open generates as a
+  `WARNING: generate:` line before it recreates the worker, and does not
+  wait.
+- **A second generate for the same tool** is refused with 409, naming who
+  started the first and when, and the wizard offers to open it. A partial
+  unique index holds it, so two clicks at once cannot both get through. A
+  new one once the first has finished replaces it.
+- **A failure** shows on the wizard, on the Library > Tools list (step and
+  error, with Retry and Discard), and in the row. It is not a banner: it is
+  not a fault in the hosting that an operator fixes (CLAUDE.md, "Banners").
+
+**How long things live (Jarrod's four points).**
+
+- **Inputs are deleted as soon as nothing can use them.**
+  - On apply, a documents generate's files become the tool's attached
+    documents, as the wizard's own browser upload made them before. The
+    job's copies are deleted.
+  - A research generate's files are deleted when it succeeds.
+  - On cancel, discard or replacement: deleted.
+  - A failed job keeps them **3 days**, for Retry. Retry exists for a
+    transient fault noticed the same day (a rate limit, an overload, a
+    deploy mid-run), and 3 days covers a Friday-evening failure seen on
+    Monday. Each day kept is one more daily snapshot holding up to
+    100 MB, under a 5 GiB cap for all 14.
+- **A result nobody applies** is kept **7 days** after the generate
+  finished, a working week to review it. Then the job is `expired`, and its
+  result and inputs are deleted. The result is the model's draft of a
+  vendor mapping, with no customer data.
+- **A job nobody picks up** (no worker running) fails **1 hour** after it
+  was queued, saying the worker may not be running. Its inputs then follow
+  the failed rule.
+- The longest a pair of inputs lives is 7 days (a documents generate
+  finished and never applied). They then leave the snapshot rotation 14
+  days later.
+- The hourly scheduled job `baseline_generate_expire` enforces all three,
+  and re-deletes the inputs of any closed job whose first delete failed.
+- `tests/test_generate_jobs.py` writes the numbers out, and runs the sweep
+  on a row each side of each limit.
+
+**The retry count is set, not left to the SDK** (`connectors/ai.py`). The
+SDK's default was 2 retries and a 10-minute timeout. So a ten-page
+generate (11 calls) could make 33, each billed if it got as far as
+generating, with nothing in the product asking for it.
+- **Now:** the SDK retries nothing (`max_retries=0`). WinGRC retries a call
+  once, and only on 429 and 529, which Anthropic answers before
+  generating anything, so they are not billed. A ten-page generate makes at
+  most 11 billed calls and 22 requests.
+- **A timeout is never retried.** The call may have been generating, and
+  so billed, and the same input usually times out again.
+- **The timeouts come from live's measurements:**
+  - 300 s for the document call, about twice the slowest seen (66 s
+    measured this week, 154 s on 2026-11-19);
+  - 120 s for a page, about 3.5 times the 34 s measured;
+  - 120 s for every other caller (suggest-urls took 11 s).
+- The tests write the count out, and fail on a third request, on a retried
+  timeout or 500, and on an SDK client built with retries.
+
+**The org: not set, deliberately, and why the test is the other way
+round.** Jarrod's point was that the worker runs outside a request, so
+WR001 applies, and the next instance after set-password and the Entra
+callback would land here. Every table a generate reads is deployment-wide,
+with no RLS:
+- product, product_document, integration_connection;
+- the framework and its controls, and the baseline's versions and rows;
+- the footprint, through `auth.product_deployment_footprint()`.
+
+The admin route it replaced set no org either, so there is no org to set,
+and setting one would invent it. What the instance would actually be is a
+future job body that reads an org-scoped table and silently gets nothing.
+So the test runs a job as `wingrc_app` with no org, whose body reads
+`contact` while a contact exists, and expects the job to fail with
+`app.current_org is not set` rather than see an empty table. Every other
+job test also runs the worker as `wingrc_app` with no org, so the real
+generate body is shown to need none (`tests/generate_job_support.py`).
+
+**What else moved.**
+- **Extraction is checked at the request, before queueing:** a corrupt,
+  encrypted or image-only document is refused at once with the same 422,
+  naming the file (`importers/document.read_documents`). So are the page
+  ids, the combined page size, and a missing AI provider.
+- `started_by` is an id with no foreign key, like `audit_log.actor`, shown
+  through `auth.resolve_user_identity()`.
+- `tests/test_long_route_window.py` lists two waiting routes, not four.
+  nginx keeps its 300 s prefix, which suggest-urls and fetch still use.
+- `tests/test_slow_calls_hold_no_connection.py` now holds that the worker
+  holds no pool connection through a generate's model call. Before, it
+  held that the route did.
+- **Found on the bench: the worker ended with a read transaction open.**
+  The final assembly read the catalog and footprint in the worker's main
+  session, and the result was then written in a short session of its own.
+  In the suite, which runs both on one connection, closing the main
+  session rolled back the write, and the next worker recorded the job as
+  killed at "Checking the result". In production they are separate
+  connections, and the real worker run succeeded. The fix is right
+  either way: the read transaction is committed before the result is
+  written.
+- **Not measured:** the worker's memory with a real generate in it (the
+  compose comment's 450 MiB is the backend's figure for the same calls).
+  Not yet run: a real model call through the worker. The bench used a
+  fake Messages API.
+
 ### The with-research generate timed out at 60 s on live -- found 2026-12-01, branch `long-route-window`
+
+**Closed 2026-12-02 by the generate as a job** ("The baseline generate
+runs in the worker", above): the generate routes queue and return, so no
+window applies. What follows is the entry as it stood.
 
 **Not fixed: #154 moved the failure from 60 s to 300 s.** On the
 2026-12-02 measurement below, a run with about six pages or fewer now
@@ -18407,8 +18537,9 @@ shape that ends that:
 - the UI polls for the result, or is notified.
 
 Then a generate holds no token and no connection, and the 40-token cliff
-stops being about generates at all. **That is a slice of its own, not
-started.** The worker service exists (`wingrc worker`), but today it
+stops being about generates at all. **Built 2026-12-02** ("The baseline
+generate runs in the worker"). What follows is how it read before.
+**That is a slice of its own, not started.** The worker service exists (`wingrc worker`), but today it
 runs only scheduled jobs (`scheduler.run_due_jobs`). Nothing lets a
 request hand it a job, so the queue, the job's record and delivering the
 result are the new work.
@@ -18584,7 +18715,9 @@ result are the new work.
       - **When generate becomes a background job** (the "Where this is
         going" item above), that slice sets the number: the worker's idle
         plus about 450 MiB per job it runs at once. One job at a time
-        fits 1 GiB; two need 1.5 GiB.
+        fits 1 GiB; two need 1.5 GiB. **Set 2026-12-02:** the worker runs
+        one generate at a time, so 1 GiB stays. Not yet measured with a
+        real generate in the worker.
   - **Corrected the same evening: 105 MB is one route's limit, not every
     route's.** The wording above, written for #128, read
     `client_max_body_size 105m` as the bound on every upload. It is set
@@ -18646,7 +18779,8 @@ skipped-image case. Its first use was `upload-body-limit`'s `9d25756`.
 ### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
 
 **T.2's two pure checks built (2026-12-02, branch `t2-citation-check`);
-the rest of T.2 waits for the generate as a background job.** Jarrod
+the rest of T.2 waited for the generate as a background job, built the
+same day (`generate-background-job`), so it is unblocked.** Jarrod
 agreed the order on 2026-12-02. The with-research measurement ("The
 with-research generate timed out at 60 s on live") showed the generate
 already overruns 300 s, and T.2 adds to the document call. Two parts do

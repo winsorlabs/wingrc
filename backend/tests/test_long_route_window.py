@@ -37,9 +37,10 @@ LONG_WINDOW_S = 300
 NGINX_DEFAULT_S = 60  # proxy_read_timeout and proxy_send_timeout, unset
 
 # Written out, not derived: the routes that call end_transaction today.
+# The two generate routes left this list on 2026-12-02: they queue a job
+# the worker runs (generate_jobs.py) and return at once, so they wait on
+# nothing.
 EXPECTED_WAITING = {
-    ("POST", "/admin/products/import/from-documents"),
-    ("POST", "/admin/products/{product_id}/import/from-documents-with-research"),
     ("POST", "/admin/products/{product_id}/research/suggest-urls"),
     ("POST", "/admin/products/{product_id}/research/fetch"),
 }

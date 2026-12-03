@@ -32,6 +32,12 @@ from app.connectors.ai import (
 _REQUEST_URL = "https://api.anthropic.com/v1/messages"
 
 
+@pytest.fixture(autouse=True)
+def _no_real_wait(monkeypatch):
+    """A 429 or 529 is retried after a wait; no test here waits for real."""
+    monkeypatch.setattr(ai_connector, "_sleep", lambda _s: None)
+
+
 def _status_error(cls, status_code: int, message: str, error_type: str = "error") -> Exception:
     """Builds a real instance of one of anthropic's APIStatusError subclasses
     -- these require a genuine httpx2.Request/Response pair to construct
@@ -188,6 +194,125 @@ def test_run_completion_generic_status_error_is_catchall(monkeypatch):
     )
     with pytest.raises(AIConnectionError, match="529"):
         run_completion(_settings(), "system", "user", 100)
+
+
+# ---------------------------------------------------------------------------
+# run_completion -- the retry count and the timeout are WinGRC's, not the SDK's
+# ---------------------------------------------------------------------------
+
+
+class _SequenceClient:
+    """Raises each of `outcomes` in turn (an exception) or returns text (a
+    str), counting calls, and records what the client was built with."""
+
+    built_with: dict = {}
+
+    def __init__(self, outcomes, **kwargs):
+        _SequenceClient.built_with = kwargs
+        self.calls = 0
+        outer = self
+
+        class _Messages:
+            def create(self, **_kwargs):
+                outcome = outcomes[outer.calls]
+                outer.calls += 1
+                if isinstance(outcome, Exception):
+                    raise outcome
+                block = type("Block", (), {"text": outcome})()
+                return type("Message", (), {"content": [block]})()
+
+        self.messages = _Messages()
+
+
+def _patch_sequence(monkeypatch, outcomes):
+    holder = {}
+
+    def _build(**kwargs):
+        holder["client"] = _SequenceClient(outcomes, **kwargs)
+        return holder["client"]
+
+    monkeypatch.setattr(anthropic, "Anthropic", _build)
+    slept: list[float] = []
+    monkeypatch.setattr(ai_connector, "_sleep", slept.append)
+    return holder, slept
+
+
+def test_the_retry_policy_is_written_out():
+    """Written out, not read from the module: one retry, on 429 and 529 only."""
+    assert ai_connector.MAX_RETRIES == 1
+    assert ai_connector.RETRY_STATUSES == frozenset({429, 529})
+
+
+def test_the_sdk_is_built_with_no_retries_and_the_callers_timeout(monkeypatch):
+    holder, _ = _patch_sequence(monkeypatch, ["fine"])
+    run_completion(_settings(), "system", "user", 100, timeout=300)
+    assert _SequenceClient.built_with["max_retries"] == 0
+    assert _SequenceClient.built_with["timeout"] == 300
+
+
+def test_the_default_timeout_is_set_explicitly(monkeypatch):
+    _patch_sequence(monkeypatch, ["fine"])
+    run_completion(_settings(), "system", "user", 100)
+    assert _SequenceClient.built_with["timeout"] == ai_connector.DEFAULT_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    "cls,status",
+    [(anthropic.RateLimitError, 429), (anthropic.APIStatusError, 529)],
+)
+def test_a_refusal_before_generating_is_retried_once(monkeypatch, cls, status):
+    holder, slept = _patch_sequence(
+        monkeypatch, [_status_error(cls, status, "busy"), "second time lucky"]
+    )
+    assert run_completion(_settings(), "system", "user", 100) == "second time lucky"
+    assert holder["client"].calls == 2
+    assert len(slept) == 1
+
+
+@pytest.mark.parametrize(
+    "cls,status",
+    [(anthropic.RateLimitError, 429), (anthropic.APIStatusError, 529)],
+)
+def test_a_second_refusal_fails_without_a_third_call(monkeypatch, cls, status):
+    holder, _ = _patch_sequence(
+        monkeypatch,
+        [_status_error(cls, status, "busy"), _status_error(cls, status, "busy"), "never"],
+    )
+    with pytest.raises(AIConnectionError, match=str(status)):
+        run_completion(_settings(), "system", "user", 100)
+    assert holder["client"].calls == 2
+
+
+def test_a_timeout_is_not_retried(monkeypatch):
+    holder, slept = _patch_sequence(
+        monkeypatch, [_connection_error(anthropic.APITimeoutError), "never"]
+    )
+    with pytest.raises(AIConnectionError, match="within 300 s"):
+        run_completion(_settings(), "system", "user", 100, timeout=300)
+    assert holder["client"].calls == 1
+    assert slept == []
+
+
+def test_a_server_error_is_not_retried(monkeypatch):
+    holder, _ = _patch_sequence(
+        monkeypatch,
+        [_status_error(anthropic.InternalServerError, 500, "boom"), "never"],
+    )
+    with pytest.raises(AIConnectionError, match="500"):
+        run_completion(_settings(), "system", "user", 100)
+    assert holder["client"].calls == 1
+
+
+def test_retry_after_is_honoured_within_bounds():
+    request = httpx2.Request("POST", _REQUEST_URL)
+
+    def _exc(header):
+        response = httpx2.Response(429, request=request, headers=header, json={})
+        return anthropic.RateLimitError("busy", response=response, body={})
+
+    assert ai_connector._retry_wait(_exc({"retry-after": "7"})) == 7.0
+    assert ai_connector._retry_wait(_exc({"retry-after": "600"})) == 60.0
+    assert ai_connector._retry_wait(_exc({})) == 20.0
 
 
 # ---------------------------------------------------------------------------

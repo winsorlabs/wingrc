@@ -264,7 +264,7 @@ def _parse_web_control(raw: dict[str, Any], *, source_url: str) -> ControlEntry 
 
 
 def ingest_web_page(
-    text: str, *, source_url: str, ai_provider: AIProvider
+    text: str, *, source_url: str, ai_provider: AIProvider, timeout: float | None = None
 ) -> list[ControlEntry]:
     """Run the web-research AI pass over ONE already-fetched page's
     extracted text. Returns candidate ControlEntry rows, each stamped with
@@ -291,6 +291,7 @@ def ingest_web_page(
             _WEB_SYSTEM_PROMPT,
             f"=== Source: {source_url} ===\n{text}",
             max_tokens=_INGEST_MAX_TOKENS,
+            **({"timeout": timeout} if timeout is not None else {}),
         )
     except RuntimeError as exc:
         raise ResearchIngestError(str(exc)) from exc

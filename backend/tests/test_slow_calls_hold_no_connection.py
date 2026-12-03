@@ -1,11 +1,17 @@
 """A route that waits on something outside the database holds no pool
 connection while it waits (db.py:end_transaction).
 
-Four routes wait: three on a model call, which runs for minutes, and
-the research fetch on up to ten other sites. Each reads first, and a
-read opens a transaction that holds a pool connection until a commit or
-close. Before 2026-11-19 they held it through the wait
-(`docs/roadmap.md`, "Generating a baseline froze every request").
+Two routes wait: suggest-urls on a model call, and the research fetch on
+up to ten other sites. Each reads first, and a read opens a transaction
+that holds a pool connection until a commit or close. Before 2026-11-19
+they held it through the wait (`docs/roadmap.md`, "Generating a baseline
+froze every request").
+
+The two generate routes waited too, until 2026-12-02: they now queue a
+job and return, and the worker makes the calls (app/generate_jobs.py).
+The worker must hold no connection through a call either, or a slow
+generate would hold one of the pool's connections for minutes; the last
+test here holds that.
 
 These tests do not use `admin_client`. Its session joins the test's outer
 transaction, and its commit wrapper runs a statement straight after every
@@ -29,6 +35,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.ai import get_ai_provider as real_get_ai_provider
 from app.ai.base import AIProvider
@@ -88,7 +95,7 @@ class _Probe(AIProvider):
         self.read_held.append(self.engine.pool.checkedout())
         return self
 
-    def complete(self, system, user, *, max_tokens=8192):
+    def complete(self, system, user, *, max_tokens=8192, **_kw):
         self.at_call.append((self.session.in_transaction(), self.engine.pool.checkedout()))
         raise RuntimeError("probe: the call is where this test stops")
 
@@ -123,25 +130,6 @@ def _assert_released(probe: _Probe, baseline: int) -> None:
 
 
 @pytest.mark.integration
-def test_import_from_documents_holds_no_connection_through_the_model_call(
-    client, probe_engine
-):
-    probe = _Probe(probe_engine)
-    baseline = probe_engine.pool.checkedout()
-    with (
-        patch("app.routers.admin_products.get_ai_provider", side_effect=probe.provider_for),
-        patch("app.importers.document.extract_text", return_value=_TEXT),
-    ):
-        r = client.post(
-            "/admin/products/import/from-documents",
-            files={"files": ("crm.pdf", b"%PDF-1.4 probe", "application/pdf")},
-            data={"product_key": "probe-tool"},
-        )
-    assert r.status_code == 422, r.text
-    _assert_released(probe, baseline)
-
-
-@pytest.mark.integration
 def test_suggest_research_urls_holds_no_connection_through_the_model_call(
     client, probe_engine
 ):
@@ -152,25 +140,6 @@ def test_suggest_research_urls_holds_no_connection_through_the_model_call(
         patch("app.routers.admin_products.get_ai_provider", side_effect=probe.provider_for),
     ):
         r = client.post(f"/admin/products/{uuid.uuid4()}/research/suggest-urls")
-    assert r.status_code == 422, r.text
-    _assert_released(probe, baseline)
-
-
-@pytest.mark.integration
-def test_import_with_research_holds_no_connection_through_the_model_call(
-    client, probe_engine
-):
-    probe = _Probe(probe_engine)
-    baseline = probe_engine.pool.checkedout()
-    with (
-        patch("app.routers.admin_products._get_product", side_effect=_product_read(probe)),
-        patch("app.routers.admin_products.get_ai_provider", side_effect=probe.provider_for),
-        patch("app.importers.document.extract_text", return_value=_TEXT),
-    ):
-        r = client.post(
-            f"/admin/products/{uuid.uuid4()}/import/from-documents-with-research",
-            files={"files": ("crm.pdf", b"%PDF-1.4 probe", "application/pdf")},
-        )
     assert r.status_code == 422, r.text
     _assert_released(probe, baseline)
 
@@ -211,3 +180,50 @@ def test_end_transaction_refuses_unwritten_changes():
     finally:
         session.expunge_all()
         session.close()
+
+
+@pytest.mark.integration
+def test_the_worker_holds_no_connection_through_a_generates_model_call(probe_engine):
+    """The generate's model call runs in the worker. Its sessions are
+    production's SessionLocal settings on this engine, the job row is
+    committed for real so they can see it, and the probe reads the pool at
+    the call."""
+    from sqlalchemy import delete, text
+
+    from app import generate_jobs
+    from app.models import BaselineGenerateJob
+    from tests.generate_job_support import SharedStorage
+
+    factory = sessionmaker(**{**SessionLocal.kw, "bind": probe_engine})
+    storage = SharedStorage()
+    probe = _Probe(probe_engine)
+    key = f"probe-worker-{uuid.uuid4().hex[:8]}"
+    with factory() as s:
+        job, _ = generate_jobs.enqueue(
+            s, storage, kind="documents", product_key=key, product_id=None,
+            params={}, files=[("crm.pdf", "application/pdf", b"%PDF-1.4 probe")],
+            steps_total=1, started_by=None,
+        )
+        s.commit()
+        job_id = job.id
+    baseline = probe_engine.pool.checkedout()
+    try:
+        with (
+            patch.object(generate_jobs, "SessionLocal", factory),
+            patch.object(
+                generate_jobs, "_lock_engine",
+                lambda: create_engine(_test_db_url(), poolclass=NullPool, future=True),
+            ),
+            patch("app.importers.document.extract_text", return_value=_TEXT),
+        ):
+            outcome = generate_jobs.run_next(storage, provider_factory=probe.provider_for)
+        assert outcome == {
+            "job": str(job_id), "outcome": "failed",
+            "error": "probe: the call is where this test stops",
+        }, "the job must reach the model call, or this test proves nothing"
+        _assert_released(probe, baseline)
+    finally:
+        with factory() as s:
+            s.execute(delete(BaselineGenerateJob).where(BaselineGenerateJob.id == job_id))
+            s.execute(text("SELECT 1"))
+            s.commit()

@@ -590,8 +590,9 @@ nearly every row is invalid.
     choosing the values by hand.
   - **Started 2026-12-02:** citation verification and the held-back
     computation, as pure functions (`app/recommendation_check.py`). The
-    rest waits for the generate as a background job (`docs/roadmap.md`,
-    "The with-research generate timed out at 60 s on live"). The
+    rest waited for the generate as a background job, built the same day
+    (`app/generate_jobs.py`; `docs/roadmap.md`, "The baseline generate
+    runs in the worker"), so T.2's model pass now runs in the worker. The
     roadmap's Tool Import entry says what verification normalises, and
     that the model's source label is a claim H3 reads, not a verified
     fact.

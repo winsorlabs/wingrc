@@ -376,10 +376,6 @@ NOT_REACHING_A_WRITE: dict[tuple[str, str], str] = {
         "writes nothing by design: a dry run of a baseline import",
     ("POST", "/admin/products/import/dry-run-structured"):
         "writes nothing by design: a dry run of a structured baseline import",
-    ("POST", "/admin/products/import/from-documents"):
-        "writes nothing by design: drafts a baseline from documents for review",
-    ("POST", "/admin/products/{product_id}/import/from-documents-with-research"):
-        "writes nothing by design: drafts a baseline with research for review",
     ("POST", "/admin/products/{product_id}/research/suggest-urls"):
         "writes nothing by design: suggests URLs to research",
     ("POST", "/orgs/{org_id}/imports/workbook/dry-run"):
