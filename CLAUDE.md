@@ -564,6 +564,16 @@ deploy to Docker / Azure Container Apps / GCC High / air-gapped.
   and nobody can tell the reconstruction from the record. Until a walk is
   done, carry it forward in the next deploying PR (`docs/roadmap.md`'s
   "a walk list kept only in a message").
+  **Finishing an entry moves it from Planned to Done** (Jarrod,
+  2026-12-03), in the PR that finishes it: the slice's own PR, or the one
+  recording its walk. Finished means everything the entry names is built,
+  deployed and walked, or closed by a decision. A partly finished entry
+  stays, its first lines saying what is open. Planned is the list
+  consulted to decide what is next, so it holds only what is outstanding.
+  On 2026-12-03, 42 of its 80 entries were finished and recorded in
+  place, and what was outstanding could not be read without filtering
+  every heading. The order of work is `docs/roadmap.md`'s Sequencing
+  section.
 - **`main` is protected (since 2026-09-29): the merge path is a PR, not a
   fast-forward push.** The repository ruleset "Branch Protection" requires
   **`backend`, `integration` and `image`** (read from the API on
@@ -626,7 +636,8 @@ deploy to Docker / Azure Container Apps / GCC High / air-gapped.
 - When marking any slice done, grep `CLAUDE.md`, `ROADMAP.md`,
   `docs/roadmap.md`, and the relevant `PLAN-*.md` for that slice's own
   name/number and update every hit, not just the file you're actively
-  editing.
+  editing. In `docs/roadmap.md` that includes moving the entry from
+  Planned to Done (the landing order above).
 
 ### Key file locations
 
