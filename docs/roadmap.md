@@ -8338,7 +8338,7 @@ response header from upstream`. The containers and network were removed
 **What #154 changed, for the class: the window, not the generate.**
 - **nginx:** the window is now a prefix, `location /api/admin/products/`.
   It covers all four routes and leaves the rest of `/api/` at 60 s. The
-  `/api/orgs` row shows that: it still gets a 504 at 60 s. **And it broke the list (found 2026-12-03):** a prefix ending in "/" makes nginx 301 the bare `/api/admin/products`, which took Product Baselines down on live for four days; the slash is gone since `nginx-products-path` ("Product Baselines failed to fetch on live for four days", Planned).
+  `/api/orgs` row shows that: it still gets a 504 at 60 s. **And it broke the list (found 2026-12-03):** a prefix ending in "/" makes nginx 301 the bare `/api/admin/products`, which took Product Baselines down on live for four days; the slash is gone since `nginx-products-path` ("Product Baselines failed to fetch on live for four days", below).
 - **How a route gets the window without anyone remembering:** a route
   that waits outside the database already has to call
   `db.end_transaction` before the wait (CLAUDE.md). So
@@ -8409,6 +8409,223 @@ is going", in the next entry), not a larger number. T.2's
 recommendation pass adds per-row reasoning and citations to the
 document call, so T.2 cannot ship before that job (Jarrod agreed,
 2026-12-02).
+
+### Product Baselines failed to fetch on live for four days -- found 2026-12-03, branch `nginx-products-path`
+
+**Closed 2026-12-07.** #162 and #163 merged and were deployed together at `a3fd93c` (21:39Z). The route probe's first live run found 0 wrong, the walk is recorded below, and the Docker hold is on the host: `apt-mark showhold` on wl-util-1 lists the five packages (read as claude, 21:55Z).
+
+**What happened.** From #154's deploy (2026-12-02 18:24Z) until #162's
+(2026-12-07 21:39Z), Administration > Product Baselines showed "Failed
+to fetch".
+The tool library's list is `GET /api/admin/products`.
+- #154 had made nginx's long window the prefix
+  `location /api/admin/products/`, with
+  `proxy_pass http://backend:8000/admin/products/`.
+- nginx answers a request for a proxied prefix ending in "/", made
+  without its slash, with a 301 to the slashed form. So the list request
+  got `301` to `/api/admin/products/`.
+- The backend received `/admin/products/`. The route has no trailing
+  slash, so FastAPI's slash redirect answered `307` with
+  `location: http://dev.wingrc.us/admin/products`: plain http, and no
+  `/api`, because uvicorn is not told it sits behind a TLS proxy under a
+  prefix.
+- The browser refuses a fetch from an https page to http, and says only
+  "Failed to fetch".
+
+Read from live's nginx log (2026-12-03 20:32Z) and reproduced with `curl`
+on wl-util-1. Every other route under the block kept its path, because
+each is longer than the prefix.
+
+**It was live for four days, and the product said it was healthy the
+whole time.** `/health` read `ok` at every reading taken in that window:
+- #159's deploy gate, 2026-12-03;
+- 2026-12-07 02:26Z, after a Docker upgrade restarted the stack;
+- 2026-12-07 16:35Z, after the kernel reboot.
+
+This is the second live route broken for days behind an `ok`. The first
+was "No invite could be redeemed on live" (seven weeks, found
+2026-11-20). In both, the route was one nobody happened to use, and
+nothing on the server side looks at what a screen gets back.
+
+**Why nothing caught it.**
+- `test_long_route_window.py` asked which routes need the long window. It
+  never asked whether the routes the block newly caught still arrive
+  where they did. Its model of nginx did not know about the slash
+  redirect.
+- #154's bench checked the three routes it was about, and nothing else in
+  the block it changed.
+- `/health` goes through `location /api/`, never through the changed
+  block, and it exercises one route.
+
+**What changed.**
+- **nginx:** `location /api/admin/products` and
+  `proxy_pass http://backend:8000/admin/products`, with no trailing slash
+  on either line. The bare path now passes through unchanged, and every
+  generate and research path under it keeps the 300 s window.
+- **The model of nginx** moved to `tests/nginx_model.py`, shared by both
+  tests. It now models the slash redirect and the path the upstream
+  receives, as well as the location choice.
+- **`tests/test_nginx_paths.py`** tests the class, not the instance.
+  Every route the app registers (165 today) is put through the model as
+  `/api<path>`. The test fails on a redirect, or on an upstream path
+  other than `<path>`. It also holds #154's block as a fixture, and two
+  tests require the check to fail on it. One requires the model to
+  reproduce live's 301, which is the precondition. The other requires the
+  check to name `/admin/products`.
+
+**Bench (wl-util-1, `~/nginx-path-bench`, no live container touched).**
+- **Setup:** live's nginx image (the binary is unchanged here) with each
+  config mounted, and an echo upstream answering as `backend`. Every
+  route of the app was requested through it.
+- **Real nginx:**
+  - `main`'s config: 165 routes, 1 wrong, `/api/admin/products`, 301 to
+    `/api/admin/products/`.
+  - The branch's config: 165 routes, 0 wrong.
+- **The model agreed with real nginx on all 165 routes, under both
+  configs.**
+- **pytest in a container from the backend image,** with the three test
+  files copied in:
+  - `main`'s config: `test_every_api_route_arrives_with_its_path_and_no_redirect`
+    fails, naming `/admin/products`, and 7 pass;
+  - the branch: 8 pass;
+  - ruff, with the project's config: clean.
+
+**The backend's slash redirect is off (branch `route-probe`, Jarrod
+2026-12-07).** Until then, a route asked for with the wrong trailing slash
+got a 307 to `http://` without `/api`. That dropped the scheme, dropped
+the prefix and exposed the backend's internal path shape. The nginx fix
+only hid it on the routes nginx now gets right.
+- **The change:** `FastAPI(..., redirect_slashes=False)`. **A mismatched
+  path now answers 404 instead of redirecting somewhere wrong. That is the
+  intended behaviour, not a regression:** the 404 names the mistake, where
+  the redirect failed in the browser as "Failed to fetch".
+- **Nothing depended on the redirect.** It was checked before the change,
+  three ways:
+  - **nginx:** the 165-route test above shows nginx now gives the backend
+    every route's exact path, so nginx no longer causes a mismatch.
+  - **The frontend:** every API path in `frontend/src` (124) was matched
+    against the route table exactly, with no slash tolerance, by a one-off
+    script. 122 matched as written, and the other 2 are routes with a
+    query string appended (`?version=`, the bundle's list ids). None
+    differs from its route by a slash.
+  - **Live's traffic:** live's backend log since its container was
+    created (2026-12-03 11:03Z) holds 12,320 requests and 6 redirects.
+    All 6 were `GET /admin/products/`, this defect.
+- **`tests/test_route_probe.py`** asks `/admin/products/`, `/health/` and
+  `/auth/me/` and expects 404, not a redirect.
+
+**A deploy check, built (branch `route-probe`, Jarrod 2026-12-07).**
+`deploy.sh` runs `wingrc route-probe` after the health gate accepts. It
+asks every GET route through nginx without a session (80 today):
+- a protected route must answer 401 or 403;
+- **no route may redirect;**
+- no route may answer a 5xx.
+
+Each problem is a `WARNING: route:` line, printed and kept in the deploy
+record. It never fails a deploy the gate accepted.
+- **No redirect is the point, and its docstring says so,** so nobody later
+  widens it to accept a 3xx and quietly removes what it exists to catch.
+  `test_a_redirect_is_never_accepted` fails if any 3xx passes, for a
+  protected or a public route.
+- **The two routes that redirect by design,** `/auth/login` and
+  `/auth/callback`, are not probed. They are written out with their
+  reasons, rather than having their redirects accepted.
+- **What it does not cover,** in its docstring so it is not read as a
+  guarantee:
+  - a route that fails only with a session and a real body: the invite
+    path's 500 sat behind a 401 the probe would have stopped at;
+  - any method but GET;
+  - what a screen does with an answer, so a screen nobody opens is still
+    untested on live;
+  - the two routes not probed.
+
+**Bench (wl-util-1, `wingrc_verify_rp`, at `1e7a7a0`).**
+- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2439
+  passed, 103 skipped. ruff clean. The two nginx tests skip inside the
+  image, where `deploy/` is absent; CI runs them.
+- **Mutations, each made inside a container and restored, each caught:**
+  1. a 3xx accepted: `test_a_redirect_is_never_accepted` and the
+     redirect-line test fail;
+  2. `redirect_slashes=True`: the wrong-slash test fails (re-run in a
+     throwaway container, because the bench's first try matched two
+     occurrences and refused to mutate);
+  3. no route read as protected: the protection and refuse-without-session
+     tests fail;
+  4. `/auth/login` dropped from `NOT_PROBED`: the written-out list test
+     fails.
+- **Real nginx** (live's nginx image with the config mounted, on the
+  bench's network), running `wingrc route-probe` from the bench backend:
+  - the branch's config: 80 asked, **0 wrong**;
+  - #154's config (`403cfa7`): 80 asked, **1 wrong**:
+    `WARNING: route: GET /api/admin/products redirected (301); this probe exists to catch a redirect (Location: https://rp-nginx/api/admin/products/)`;
+  - nginx unreachable: 80 lines, each saying it could not be asked, and
+    the command still exits 0 with its summary.
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched.
+- **Not run:** `deploy.sh` itself. Its new step is the same command,
+  exercised by the next live deploy, whose output goes in the record.
+
+**Docker on the host (Jarrod, 2026-12-07).** The whole stack restarted
+at 02:26Z that day: a hand-run `apt upgrade -y` upgraded `docker-ce` to
+29.10.1, which restarts the daemon and every container. Since #159 that
+ends a running generate.
+- **The fix is a hold** on Docker's five packages, which Jarrod ran on 2026-12-07, and
+  a deliberate upgrade after `wingrc generate-jobs-open` prints nothing
+  (`docs/deployment.md`, "Upgrading Docker on the host").
+- **Unattended upgrades was left alone:** it is security-only in
+  practice, cannot reach Docker's repository, and needrestart never
+  restarts `docker`. A window or a pocket change would add config nobody
+  remembers.
+- **Whether 2026-12-04's unattended openssl upgrade restarted Docker
+  cannot be proven from the containers:** their start times were
+  overwritten on 2026-12-07. `/health` does not record a process start,
+  and that is not worth building for this alone. Next time the
+  question is answerable from the host's persistent journal:
+  `sudo journalctl -u docker.service --since <date> | grep -E "Started|Stopped"`.
+
+**Could anything reasonable have caught it on live? An open question
+(Jarrod, 2026-12-07).**
+- **The test above** catches this class in CI. It covers what nginx does
+  to a path, not what the backend or the screen does afterwards.
+- **A credential-free deploy check would have caught this one,** and is
+  now built ("A deploy check, built", above): `/api/admin/products` would
+  have answered 301.
+- **A screen nobody opens is untested on live,** whatever the server
+  checks. The invite path failed inside the backend, with a 500 that
+  only a request with a real body would reach. A probe without
+  credentials would not have found it. Short of a scripted login walking
+  every screen, which this deployment has no account or tooling for,
+  each route stays proven only when someone uses it. The deploy check
+  narrows that gap; it does not close it.
+
+**Walk (Jarrod, after deploy).**
+1. In DevTools, tick Network > **Disable cache** first: the 301 was
+   permanent, and the browser has cached it.
+2. Open Administration > Product Baselines: the library's tools are
+   listed.
+3. `GET /api/admin/products` answers 200, with no 301 before it.
+4. Mine, over SSH: the deploy's output and record end with
+   `route probe: 80 GET routes asked ... 0 wrong` and no `WARNING: route:`
+   line. `curl` on the host gets 401, not 301, for `/api/admin/products`,
+   and 404, not 307, for `/api/health/`.
+
+Then #159's walk can run.
+
+**Walked (2026-12-07, after the deploy at `a3fd93c`).**
+- **Steps 1-2, Jarrod:** with Disable cache ticked, Product Baselines
+  lists the tools.
+- **Step 3:** not reported on its own. Step 4's `curl` shows the server
+  sends no 301 for the path.
+- **Step 4, mine:**
+  - the deploy's output and its record
+    (`~/wingrc-deploys/20261207T213912Z-a3fd93cfd608/deploy.txt`) read
+    `route probe: 80 GET routes asked through https://nginx without a session, 0 wrong; not asked: /auth/login, /auth/callback`,
+    and the deploy printed no `WARNING:` line;
+  - `curl` on the host got 401 for `/api/admin/products`, and 404 for
+    `/api/health/`.
+- **The deploy:** a snapshot first (`20261207T213822Z`, exit 0). No
+  generate was open (`generate-jobs-open` printed nothing). The gate
+  accepted on try 2, at 5 s.
 
 ### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
 
@@ -19923,206 +20140,6 @@ state. The candidates are the evidence section, the bundle picker, the
 document approval and review states, and the onboarding approval queue.
 This item is the rule going forward, so the next slice inherits it rather
 than rediscovering it.
-
-### Product Baselines failed to fetch on live for four days -- found 2026-12-03, branch `nginx-products-path`
-
-**Open (2026-12-07):** the nginx fix is #162, CI green, awaiting merge. The slash redirect's removal, the deploy's route probe and the Docker hold's documentation are built and bench-verified on branch `route-probe`. Not yet deployed: one deploy carries both. Open: Jarrod's walk (below), and the first live deploy's route-probe lines.
-
-**What happened.** From #154's deploy (2026-12-02 18:24Z) until this
-fix deploys, Administration > Product Baselines showed "Failed to fetch".
-The tool library's list is `GET /api/admin/products`.
-- #154 had made nginx's long window the prefix
-  `location /api/admin/products/`, with
-  `proxy_pass http://backend:8000/admin/products/`.
-- nginx answers a request for a proxied prefix ending in "/", made
-  without its slash, with a 301 to the slashed form. So the list request
-  got `301` to `/api/admin/products/`.
-- The backend received `/admin/products/`. The route has no trailing
-  slash, so FastAPI's slash redirect answered `307` with
-  `location: http://dev.wingrc.us/admin/products`: plain http, and no
-  `/api`, because uvicorn is not told it sits behind a TLS proxy under a
-  prefix.
-- The browser refuses a fetch from an https page to http, and says only
-  "Failed to fetch".
-
-Read from live's nginx log (2026-12-03 20:32Z) and reproduced with `curl`
-on wl-util-1. Every other route under the block kept its path, because
-each is longer than the prefix.
-
-**It was live for four days, and the product said it was healthy the
-whole time.** `/health` read `ok` at every reading taken in that window:
-- #159's deploy gate, 2026-12-03;
-- 2026-12-07 02:26Z, after a Docker upgrade restarted the stack;
-- 2026-12-07 16:35Z, after the kernel reboot.
-
-This is the second live route broken for days behind an `ok`. The first
-was "No invite could be redeemed on live" (seven weeks, found
-2026-11-20). In both, the route was one nobody happened to use, and
-nothing on the server side looks at what a screen gets back.
-
-**Why nothing caught it.**
-- `test_long_route_window.py` asked which routes need the long window. It
-  never asked whether the routes the block newly caught still arrive
-  where they did. Its model of nginx did not know about the slash
-  redirect.
-- #154's bench checked the three routes it was about, and nothing else in
-  the block it changed.
-- `/health` goes through `location /api/`, never through the changed
-  block, and it exercises one route.
-
-**What changed.**
-- **nginx:** `location /api/admin/products` and
-  `proxy_pass http://backend:8000/admin/products`, with no trailing slash
-  on either line. The bare path now passes through unchanged, and every
-  generate and research path under it keeps the 300 s window.
-- **The model of nginx** moved to `tests/nginx_model.py`, shared by both
-  tests. It now models the slash redirect and the path the upstream
-  receives, as well as the location choice.
-- **`tests/test_nginx_paths.py`** tests the class, not the instance.
-  Every route the app registers (165 today) is put through the model as
-  `/api<path>`. The test fails on a redirect, or on an upstream path
-  other than `<path>`. It also holds #154's block as a fixture, and two
-  tests require the check to fail on it. One requires the model to
-  reproduce live's 301, which is the precondition. The other requires the
-  check to name `/admin/products`.
-
-**Bench (wl-util-1, `~/nginx-path-bench`, no live container touched).**
-- **Setup:** live's nginx image (the binary is unchanged here) with each
-  config mounted, and an echo upstream answering as `backend`. Every
-  route of the app was requested through it.
-- **Real nginx:**
-  - `main`'s config: 165 routes, 1 wrong, `/api/admin/products`, 301 to
-    `/api/admin/products/`.
-  - The branch's config: 165 routes, 0 wrong.
-- **The model agreed with real nginx on all 165 routes, under both
-  configs.**
-- **pytest in a container from the backend image,** with the three test
-  files copied in:
-  - `main`'s config: `test_every_api_route_arrives_with_its_path_and_no_redirect`
-    fails, naming `/admin/products`, and 7 pass;
-  - the branch: 8 pass;
-  - ruff, with the project's config: clean.
-
-**The backend's slash redirect is off (branch `route-probe`, Jarrod
-2026-12-07).** Until then, a route asked for with the wrong trailing slash
-got a 307 to `http://` without `/api`. That dropped the scheme, dropped
-the prefix and exposed the backend's internal path shape. The nginx fix
-only hid it on the routes nginx now gets right.
-- **The change:** `FastAPI(..., redirect_slashes=False)`. **A mismatched
-  path now answers 404 instead of redirecting somewhere wrong. That is the
-  intended behaviour, not a regression:** the 404 names the mistake, where
-  the redirect failed in the browser as "Failed to fetch".
-- **Nothing depended on the redirect.** It was checked before the change,
-  three ways:
-  - **nginx:** the 165-route test above shows nginx now gives the backend
-    every route's exact path, so nginx no longer causes a mismatch.
-  - **The frontend:** every API path in `frontend/src` (124) was matched
-    against the route table exactly, with no slash tolerance, by a one-off
-    script. 122 matched as written, and the other 2 are routes with a
-    query string appended (`?version=`, the bundle's list ids). None
-    differs from its route by a slash.
-  - **Live's traffic:** live's backend log since its container was
-    created (2026-12-03 11:03Z) holds 12,320 requests and 6 redirects.
-    All 6 were `GET /admin/products/`, this defect.
-- **`tests/test_route_probe.py`** asks `/admin/products/`, `/health/` and
-  `/auth/me/` and expects 404, not a redirect.
-
-**A deploy check, built (branch `route-probe`, Jarrod 2026-12-07).**
-`deploy.sh` runs `wingrc route-probe` after the health gate accepts. It
-asks every GET route through nginx without a session (80 today):
-- a protected route must answer 401 or 403;
-- **no route may redirect;**
-- no route may answer a 5xx.
-
-Each problem is a `WARNING: route:` line, printed and kept in the deploy
-record. It never fails a deploy the gate accepted.
-- **No redirect is the point, and its docstring says so,** so nobody later
-  widens it to accept a 3xx and quietly removes what it exists to catch.
-  `test_a_redirect_is_never_accepted` fails if any 3xx passes, for a
-  protected or a public route.
-- **The two routes that redirect by design,** `/auth/login` and
-  `/auth/callback`, are not probed. They are written out with their
-  reasons, rather than having their redirects accepted.
-- **What it does not cover,** in its docstring so it is not read as a
-  guarantee:
-  - a route that fails only with a session and a real body: the invite
-    path's 500 sat behind a 401 the probe would have stopped at;
-  - any method but GET;
-  - what a screen does with an answer, so a screen nobody opens is still
-    untested on live;
-  - the two routes not probed.
-
-**Bench (wl-util-1, `wingrc_verify_rp`, at `1e7a7a0`).**
-- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2439
-  passed, 103 skipped. ruff clean. The two nginx tests skip inside the
-  image, where `deploy/` is absent; CI runs them.
-- **Mutations, each made inside a container and restored, each caught:**
-  1. a 3xx accepted: `test_a_redirect_is_never_accepted` and the
-     redirect-line test fail;
-  2. `redirect_slashes=True`: the wrong-slash test fails (re-run in a
-     throwaway container, because the bench's first try matched two
-     occurrences and refused to mutate);
-  3. no route read as protected: the protection and refuse-without-session
-     tests fail;
-  4. `/auth/login` dropped from `NOT_PROBED`: the written-out list test
-     fails.
-- **Real nginx** (live's nginx image with the config mounted, on the
-  bench's network), running `wingrc route-probe` from the bench backend:
-  - the branch's config: 80 asked, **0 wrong**;
-  - #154's config (`403cfa7`): 80 asked, **1 wrong**:
-    `WARNING: route: GET /api/admin/products redirected (301); this probe exists to catch a redirect (Location: https://rp-nginx/api/admin/products/)`;
-  - nginx unreachable: 80 lines, each saying it could not be asked, and
-    the command still exits 0 with its summary.
-- **Teardown:** no volumes added or removed; live's five containers
-  untouched.
-- **Not run:** `deploy.sh` itself. Its new step is the same command,
-  exercised by the next live deploy, whose output goes in the record.
-
-**Docker on the host (Jarrod, 2026-12-07).** The whole stack restarted
-at 02:26Z that day: a hand-run `apt upgrade -y` upgraded `docker-ce` to
-29.10.1, which restarts the daemon and every container. Since #159 that
-ends a running generate.
-- **The fix is a hold** on Docker's five packages, which Jarrod ran, and
-  a deliberate upgrade after `wingrc generate-jobs-open` prints nothing
-  (`docs/deployment.md`, "Upgrading Docker on the host").
-- **Unattended upgrades was left alone:** it is security-only in
-  practice, cannot reach Docker's repository, and needrestart never
-  restarts `docker`. A window or a pocket change would add config nobody
-  remembers.
-- **Whether 2026-12-04's unattended openssl upgrade restarted Docker
-  cannot be proven from the containers:** their start times were
-  overwritten on 2026-12-07. `/health` does not record a process start,
-  and that is not worth building for this alone. Next time the
-  question is answerable from the host's persistent journal:
-  `sudo journalctl -u docker.service --since <date> | grep -E "Started|Stopped"`.
-
-**Could anything reasonable have caught it on live? An open question
-(Jarrod, 2026-12-07).**
-- **The test above** catches this class in CI. It covers what nginx does
-  to a path, not what the backend or the screen does afterwards.
-- **A credential-free deploy check would have caught this one,** and is
-  now built ("A deploy check, built", above): `/api/admin/products` would
-  have answered 301.
-- **A screen nobody opens is untested on live,** whatever the server
-  checks. The invite path failed inside the backend, with a 500 that
-  only a request with a real body would reach. A probe without
-  credentials would not have found it. Short of a scripted login walking
-  every screen, which this deployment has no account or tooling for,
-  each route stays proven only when someone uses it. The deploy check
-  narrows that gap; it does not close it.
-
-**Walk (Jarrod, after deploy).**
-1. In DevTools, tick Network > **Disable cache** first: the 301 was
-   permanent, and the browser has cached it.
-2. Open Administration > Product Baselines: the library's tools are
-   listed.
-3. `GET /api/admin/products` answers 200, with no 301 before it.
-4. Mine, over SSH: the deploy's output and record end with
-   `route probe: 80 GET routes asked ... 0 wrong` and no `WARNING: route:`
-   line. `curl` on the host gets 401, not 301, for `/api/admin/products`,
-   and 404, not 307, for `/api/health/`.
-
-Then #159's walk can run.
 
 ### The baseline generate runs in the worker -- built 2026-12-02, branch `generate-background-job`
 
