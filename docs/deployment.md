@@ -545,6 +545,20 @@ meaningless.
   trust that a code change to a job's body took effect — wait for (or
   don't wait past) one real interval and re-check.
 
+- **Read the route probe's lines.** After the health gate accepts,
+  `deploy.sh` runs `wingrc route-probe`. It asks every GET route through
+  nginx without a session, and prints a `WARNING: route:` line for:
+  - any redirect;
+  - a protected route that does not answer 401 or 403;
+  - any 5xx.
+
+  Its last line counts what it asked. The lines go into the deploy record
+  and never fail the deploy. A redirect line is never noise: a 301 is
+  what took Product Baselines down for four days while `/health` read ok.
+  The probe does not cover a route that fails only with a session and a
+  real body, any method but GET, or a screen nobody opens
+  (`backend/app/route_probe.py`'s docstring).
+
 ### 7e. If a data-modifying migration did the wrong thing
 
 Stop. Do not patch forward with another migration written under pressure.
@@ -555,6 +569,50 @@ again. A half-corrected table is worse than a restored one.
 7a's dump is the database alone. That is enough to undo a migration, which
 never touches the object store. It is not enough to recover a deployment:
 see the next section.
+
+## Upgrading Docker on the host
+
+**Hold Docker's packages, and upgrade them only on purpose:**
+
+```
+sudo apt-mark hold docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin
+```
+
+**Why.** Upgrading `docker-ce` or `containerd.io` restarts the Docker
+daemon, and with it every container: the database, MinIO, the backend,
+nginx and the worker. Since the baseline generate became a worker job
+(2026-12-02), a worker restart ends a generate in progress. A ten-page
+research generate runs about eight minutes. The job is recorded failed,
+naming its step, and its starter can Retry it, but nobody is told at the
+moment it happens. On 2026-12-07 a plain `apt upgrade -y` upgraded Docker
+29.9.2 to 29.10.1 on live and restarted the whole stack.
+
+**Unattended upgrades never does this.** Ubuntu's default
+`50unattended-upgrades` allows only Ubuntu's own pockets, which in practice
+means security updates. Docker's repository, `download.docker.com`, is not
+among them. Ubuntu's needrestart is set never to restart `docker`. So the
+hold is against a person's `apt upgrade`, not the timer.
+
+**To upgrade Docker deliberately:**
+1. **Check that no generate is running:**
+   `docker compose exec -T backend wingrc generate-jobs-open` prints one
+   line per queued or running generate, and nothing when there are none.
+   Wait until it prints nothing.
+2. Run
+   `sudo apt-mark unhold docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin`.
+3. Then `sudo apt-get install --only-upgrade` with the same packages.
+4. Hold them again with the command at the top of this section.
+5. Check `/health` and that all five containers are up. Every service is
+   `restart: unless-stopped`, so each comes back on its own.
+
+**Did Docker restart, and when?** Container start times are overwritten
+by the next restart, so `docker inspect` cannot answer it afterwards.
+`/health` does not record when the backend process started either. The
+host's journal does (it is persistent on Ubuntu):
+
+```
+sudo journalctl -u docker.service --since 2026-12-04 | grep -E "Started|Stopped"
+```
 
 ## Passing a credential without a command line
 

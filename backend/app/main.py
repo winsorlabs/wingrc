@@ -60,7 +60,13 @@ from .routers import users as users_router
 from .upload_limits import BodyLimitMiddleware
 
 settings = get_settings()
-app = FastAPI(title=settings.app_name, version="0.1.0")
+# redirect_slashes=False (2026-12-07): a path with the wrong trailing slash
+# is a 404, not a redirect. The redirect was built from the request the
+# backend saw, behind nginx: it dropped the scheme to http and dropped
+# /api, so the browser was sent somewhere wrong and said only "Failed to
+# fetch" (docs/roadmap.md, "Product Baselines failed to fetch on live for
+# four days"). A 404 names the mistake; tests/test_route_probe.py holds it.
+app = FastAPI(title=settings.app_name, version="0.1.0", redirect_slashes=False)
 # Added before CORS so CORS wraps its refusals too (the last added is outermost).
 app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(

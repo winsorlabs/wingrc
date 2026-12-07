@@ -1380,6 +1380,30 @@ def generate_jobs_open_cmd() -> None:
         session.close()
 
 
+@app.command(name="route-probe")
+def route_probe_cmd(
+    base: str = typer.Option(
+        "https://nginx", help="nginx as the backend container reaches it"
+    ),
+) -> None:
+    """Ask every GET route through nginx without a session; print a
+    `WARNING: route:` line for each redirect, for a protected route that
+    does not answer 401 or 403, and for any 5xx, then one summary line.
+    deploy.sh runs it after the health gate. Writes nothing. What it does
+    not cover is app/route_probe.py's docstring."""
+    from . import route_probe
+    from .main import app as web
+
+    found = route_probe.probes(web)
+    lines = route_probe.run(found, route_probe.https_fetch(base))
+    for line in lines:
+        typer.echo(line)
+    typer.echo(
+        f"route probe: {len(found)} GET routes asked through {base} without a "
+        f"session, {len(lines)} wrong; not asked: {', '.join(route_probe.NOT_PROBED)}"
+    )
+
+
 @app.command()
 def views() -> None:
     """List the available CMMC list views."""
