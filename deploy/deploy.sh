@@ -97,6 +97,7 @@ record_deploy() {
     echo "health:   $1"
     printf '%s\n' "$waited" | sed 's/^/wait:     /'
     [ -z "${warned:-}" ] || printf '%s\n' "$warned"
+    [ -z "${probed:-}" ] || printf '%s\n' "$probed"
     for svc in backend worker nginx; do
       # The image IDs are what tell a changed base from a new advisory when
       # two records' scans differ, so a failed lookup says so, not blank.
@@ -153,6 +154,14 @@ for try in $(seq 60); do
     # to fail a deploy that the gate accepted.
     warned="$(printf '%s' "$body" | bash deploy/health-warnings.sh || echo "WARNING: health: health-warnings.sh failed")"
     [ -z "$warned" ] || echo "$warned"
+    # Every GET route asked through nginx without a session: a protected
+    # one must answer 401 or 403, and none may redirect. A redirect is what
+    # this exists to catch, so it never accepts one (backend/app/route_probe.py,
+    # which also says what it does not cover). Lines, never a failed deploy.
+    if ! probed="$(docker compose exec -T backend wingrc route-probe 2>&1)"; then
+      probed="${probed}"$'\n'"WARNING: route: the route probe did not finish"
+    fi
+    echo "$probed"
     record_deploy "$body"
     exit 0
   fi
