@@ -19926,10 +19926,11 @@ than rediscovering it.
 
 ### Product Baselines failed to fetch on live for four days -- found 2026-12-03, branch `nginx-products-path`
 
-**Open (2026-12-07):** the nginx fix is #162, CI green, awaiting merge. The slash redirect's removal, the deploy's route probe and the Docker hold's documentation are built and bench-verified on branch `route-probe`. Not yet deployed: one deploy carries both. Open: Jarrod's walk (below), and the first live deploy's route-probe lines.
+**Open (2026-12-07):** #162 and #163 merged and were deployed together at `a3fd93c` (2026-12-07 21:39Z). The route probe's first live run found 0 wrong, and the walk is recorded below. Open: the Docker hold. It is Jarrod's to run, and `apt-mark showhold` on wl-util-1 printed nothing at 21:47Z. Once it is on the host, this entry moves to Done.
 
-**What happened.** From #154's deploy (2026-12-02 18:24Z) until this
-fix deploys, Administration > Product Baselines showed "Failed to fetch".
+**What happened.** From #154's deploy (2026-12-02 18:24Z) until #162's
+(2026-12-07 21:39Z), Administration > Product Baselines showed "Failed
+to fetch".
 The tool library's list is `GET /api/admin/products`.
 - #154 had made nginx's long window the prefix
   `location /api/admin/products/`, with
@@ -20082,7 +20083,7 @@ record. It never fails a deploy the gate accepted.
 at 02:26Z that day: a hand-run `apt upgrade -y` upgraded `docker-ce` to
 29.10.1, which restarts the daemon and every container. Since #159 that
 ends a running generate.
-- **The fix is a hold** on Docker's five packages, which Jarrod ran, and
+- **The fix is a hold** on Docker's five packages, which Jarrod runs, and
   a deliberate upgrade after `wingrc generate-jobs-open` prints nothing
   (`docs/deployment.md`, "Upgrading Docker on the host").
 - **Unattended upgrades was left alone:** it is security-only in
@@ -20123,6 +20124,22 @@ ends a running generate.
    and 404, not 307, for `/api/health/`.
 
 Then #159's walk can run.
+
+**Walked (2026-12-07, after the deploy at `a3fd93c`).**
+- **Steps 1-2, Jarrod:** with Disable cache ticked, Product Baselines
+  lists the tools.
+- **Step 3:** not reported on its own. Step 4's `curl` shows the server
+  sends no 301 for the path.
+- **Step 4, mine:**
+  - the deploy's output and its record
+    (`~/wingrc-deploys/20261207T213912Z-a3fd93cfd608/deploy.txt`) read
+    `route probe: 80 GET routes asked through https://nginx without a session, 0 wrong; not asked: /auth/login, /auth/callback`,
+    and the deploy printed no `WARNING:` line;
+  - `curl` on the host got 401 for `/api/admin/products`, and 404 for
+    `/api/health/`.
+- **The deploy:** a snapshot first (`20261207T213822Z`, exit 0). No
+  generate was open (`generate-jobs-open` printed nothing). The gate
+  accepted on try 2, at 5 s.
 
 ### The baseline generate runs in the worker -- built 2026-12-02, branch `generate-background-job`
 
