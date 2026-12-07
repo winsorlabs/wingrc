@@ -8338,7 +8338,7 @@ response header from upstream`. The containers and network were removed
 **What #154 changed, for the class: the window, not the generate.**
 - **nginx:** the window is now a prefix, `location /api/admin/products/`.
   It covers all four routes and leaves the rest of `/api/` at 60 s. The
-  `/api/orgs` row shows that: it still gets a 504 at 60 s.
+  `/api/orgs` row shows that: it still gets a 504 at 60 s. **And it broke the list (found 2026-12-03):** a prefix ending in "/" makes nginx 301 the bare `/api/admin/products`, which took Product Baselines down on live for four days; the slash is gone since `nginx-products-path` ("Product Baselines failed to fetch on live for four days", Planned).
 - **How a route gets the window without anyone remembering:** a route
   that waits outside the database already has to call
   `db.end_transaction` before the wait (CLAUDE.md). So
@@ -19923,6 +19923,124 @@ state. The candidates are the evidence section, the bundle picker, the
 document approval and review states, and the onboarding approval queue.
 This item is the rule going forward, so the next slice inherits it rather
 than rediscovering it.
+
+### Product Baselines failed to fetch on live for four days -- found 2026-12-03, branch `nginx-products-path`
+
+**Open (2026-12-07):** the fix and its test are built and bench-verified. Not yet merged or deployed. Two things remain: Jarrod's walk (below), and a decision on the backend's slash redirect ("Not fixed here").
+
+**What happened.** From #154's deploy (2026-12-02 18:24Z) until this
+fix deploys, Administration > Product Baselines showed "Failed to fetch".
+The tool library's list is `GET /api/admin/products`.
+- #154 had made nginx's long window the prefix
+  `location /api/admin/products/`, with
+  `proxy_pass http://backend:8000/admin/products/`.
+- nginx answers a request for a proxied prefix ending in "/", made
+  without its slash, with a 301 to the slashed form. So the list request
+  got `301` to `/api/admin/products/`.
+- The backend received `/admin/products/`. The route has no trailing
+  slash, so FastAPI's slash redirect answered `307` with
+  `location: http://dev.wingrc.us/admin/products`: plain http, and no
+  `/api`, because uvicorn is not told it sits behind a TLS proxy under a
+  prefix.
+- The browser refuses a fetch from an https page to http, and says only
+  "Failed to fetch".
+
+Read from live's nginx log (2026-12-03 20:32Z) and reproduced with `curl`
+on wl-util-1. Every other route under the block kept its path, because
+each is longer than the prefix.
+
+**It was live for four days, and the product said it was healthy the
+whole time.** `/health` read `ok` at every reading taken in that window:
+- #159's deploy gate, 2026-12-03;
+- 2026-12-07 02:26Z, after a Docker upgrade restarted the stack;
+- 2026-12-07 16:35Z, after the kernel reboot.
+
+This is the second live route broken for days behind an `ok`. The first
+was "No invite could be redeemed on live" (seven weeks, found
+2026-11-20). In both, the route was one nobody happened to use, and
+nothing on the server side looks at what a screen gets back.
+
+**Why nothing caught it.**
+- `test_long_route_window.py` asked which routes need the long window. It
+  never asked whether the routes the block newly caught still arrive
+  where they did. Its model of nginx did not know about the slash
+  redirect.
+- #154's bench checked the three routes it was about, and nothing else in
+  the block it changed.
+- `/health` goes through `location /api/`, never through the changed
+  block, and it exercises one route.
+
+**What changed.**
+- **nginx:** `location /api/admin/products` and
+  `proxy_pass http://backend:8000/admin/products`, with no trailing slash
+  on either line. The bare path now passes through unchanged, and every
+  generate and research path under it keeps the 300 s window.
+- **The model of nginx** moved to `tests/nginx_model.py`, shared by both
+  tests. It now models the slash redirect and the path the upstream
+  receives, as well as the location choice.
+- **`tests/test_nginx_paths.py`** tests the class, not the instance.
+  Every route the app registers (165 today) is put through the model as
+  `/api<path>`. The test fails on a redirect, or on an upstream path
+  other than `<path>`. It also holds #154's block as a fixture, and two
+  tests require the check to fail on it. One requires the model to
+  reproduce live's 301, which is the precondition. The other requires the
+  check to name `/admin/products`.
+
+**Bench (wl-util-1, `~/nginx-path-bench`, no live container touched).**
+- **Setup:** live's nginx image (the binary is unchanged here) with each
+  config mounted, and an echo upstream answering as `backend`. Every
+  route of the app was requested through it.
+- **Real nginx:**
+  - `main`'s config: 165 routes, 1 wrong, `/api/admin/products`, 301 to
+    `/api/admin/products/`.
+  - The branch's config: 165 routes, 0 wrong.
+- **The model agreed with real nginx on all 165 routes, under both
+  configs.**
+- **pytest in a container from the backend image,** with the three test
+  files copied in:
+  - `main`'s config: `test_every_api_route_arrives_with_its_path_and_no_redirect`
+    fails, naming `/admin/products`, and 7 pass;
+  - the branch: 8 pass;
+  - ruff, with the project's config: clean.
+
+**Not fixed here: the backend's slash redirect.** A route asked for with
+the wrong trailing slash still gets a 307 to `http://` without `/api`.
+Nothing asks for one today; this defect needed nginx to add the slash. Two
+ways out, each a decision:
+- `redirect_slashes=False`, so a wrong slash is a loud 404 rather than a
+  redirect that fails in the browser;
+- uvicorn's `--proxy-headers` with the proxy's address trusted, plus a
+  root path, so the redirect would at least be right.
+
+The first is smaller, and an API has no reason to redirect.
+
+**Could anything reasonable have caught it on live? An open question
+(Jarrod, 2026-12-07).**
+- **The test above** catches this class in CI. It covers what nginx does
+  to a path, not what the backend or the screen does afterwards.
+- **A credential-free deploy check would have caught this one.**
+  `deploy.sh` would request every GET route's path through nginx without
+  a session and expect 401 or 403. A 3xx, 404 or 5xx would be a
+  `WARNING:` line. `/api/admin/products` would have answered 301. Not
+  built: it is a proposal.
+- **A screen nobody opens is untested on live,** whatever the server
+  checks. The invite path failed inside the backend, with a 500 that
+  only a request with a real body would reach. A probe without
+  credentials would not have found it. Short of a scripted login walking
+  every screen, which this deployment has no account or tooling for,
+  each route stays proven only when someone uses it. The deploy check
+  narrows that gap; it does not close it.
+
+**Walk (Jarrod, after deploy).**
+1. In DevTools, tick Network > **Disable cache** first: the 301 was
+   permanent, and the browser has cached it.
+2. Open Administration > Product Baselines: the library's tools are
+   listed.
+3. `GET /api/admin/products` answers 200, with no 301 before it.
+4. I check over SSH, by `curl` on the host, that `/api/admin/products`
+   answers 401 without a session, not 301.
+
+Then #159's walk can run.
 
 ### The baseline generate runs in the worker -- built 2026-12-02, branch `generate-background-job`
 
