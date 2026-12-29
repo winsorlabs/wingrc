@@ -633,7 +633,24 @@ nearly every row is invalid.
       logs `usage.output_tokens` and the call's duration on a real CRM,
       with and without the new fields. The 300 s timeout and the
       16,384 `max_tokens` are set from those numbers.
+    - **Measured 2026-12-29** (`docs/roadmap.md`, the Tool Import
+      entry, "T.2's first bench step, measured"). With recommendations
+      an entry costs 460 to 539 output tokens against about 218
+      without, on two CRMs. The model's batching moved one CRM from 21
+      entries to 30 between runs, so the limit is planned per row:
+      16,384 holds about 32 rows, and Datto RMM has 30. Proposed:
+      32,768 and 600 s. **Neither is confirmed on the product's
+      non-streaming call**, which the measurement did not use; T.2
+      confirms it there or moves the call to streaming. Two runs of
+      one CRM disagreed on coverage basis for two controls with every
+      citation verified, which is observed support for never
+      bulk-accepting a coverage basis.
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
+  - **`provider_satisfies` is never bulk-acceptable (Jarrod,
+    2026-12-29).** Two runs of one CRM gave `provider_satisfies` and
+    `shared` for the same control with every citation verified and
+    nothing held back (`docs/roadmap.md`, "T.2's first bench step,
+    measured"). No two-run comparison is built.
   - The migration; the apply checks; copying provenance forward on
     re-import.
   - A test per held-back reason; H5 tested on its own.

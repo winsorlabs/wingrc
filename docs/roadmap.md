@@ -20418,6 +20418,156 @@ generate body is shown to need none (`tests/generate_job_support.py`).
 
 ### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
 
+**T.2's first bench step, measured (2026-12-29): the recommendation fields make the document call about 2.4 times larger, and the model's own batching decides how close a tool comes to the cap.** Six calls on a throwaway bench (`wingrc_verify_t2m`, built from `9a63259`), with a key Jarrod minted for it, to be revoked once the bench was gone. Nothing here is built into the product.
+
+**These are not production figures.** The measurement called the model with streaming, so that a long call would be timed to its end. The product's call (`connectors/ai.run_completion`) does not stream. The numbers say how much the model writes and how fast. They do not show the product's call succeeding at any setting it has not run at. See "Before either setting is relied on" below.
+
+**What was measured.** The product's own document prompt, unchanged, and the same prompt with section 5.3's fields added to every entry: `coverage_basis`, a sentence or two of reasoning, and citations (source, verbatim quote, label). The added prompt was a draft written to measure size. Both CRMs were read from live's store, and each copy's size and SHA-256 matched live's record. Model `claude-sonnet-4-6`, the default live uses; cap 16,384.
+
+| CRM, prompt | Entries | Rows | Output tokens | Seconds | Tokens per entry |
+|---|---|---|---|---|---|
+| RocketCyber, today's | 18 | 27 | 3,956 | 67.2 | 220 |
+| RocketCyber, today's | 18 | 27 | 3,862 | 66.9 | 215 |
+| RocketCyber, with recommendations | 18 | 27 | 9,706 | 141.3 | 539 |
+| RocketCyber, with recommendations | 18 | 27 | 9,207 | 134.4 | 512 |
+| Datto RMM, with recommendations | 21 | 30 | 10,942 | 152.5 | 521 |
+| Datto RMM, with recommendations | 30 | 30 | 13,785 | 188.7 | 460 |
+
+- **No call was cut off, every response parsed, and none passed 300 s.**
+- **Per entry is the unit, and it held across two CRMs:** 460 to 539
+  tokens an entry with recommendations, against about 218 without. A
+  batch entry that disclaims a family costs about what one control
+  does.
+- **Per row was the wrong unit, and 103 was the wrong denominator.** 103
+  is live's rows across all four tools. RocketCyber has 27.
+- **The model wrote 58 to 73 tokens a second,** so the cap is reached
+  (about 230 s) before the 300 s timeout.
+
+**The entry count is the model's choice, and it moved by half on one
+document.** Datto RMM came back as 21 entries on one run and 30 on the
+next: the second run batched nothing. That run used 84% of the cap.
+- **So a limit has to be planned per row, with every row its own
+  entry,** not from the batching one run happened to choose. At about
+  500 tokens a row, 16,384 holds about 32 rows. Datto RMM has 30.
+- **The first estimate was made from RocketCyber alone** and said Datto
+  RMM would use about three quarters of the cap. The second sample said
+  84%, in the direction that fails a real job. One sample is not a
+  scaling limit.
+- **Without recommendations the cap holds about 75 entries,** so a CRM
+  listing most of the 110 controls one by one would fail today.
+- **A cut-off response fails the job** with a message saying so. It
+  returns no partial rows.
+
+**Raising the cap is required, not headroom (Jarrod, 2026-12-29):**
+Datto RMM, the largest tool on live, already uses 84% of it. Proposed,
+and not set until confirmed as below: 32,768 output tokens and 600 s
+for the document call, which holds about 65 rows with recommendations. Past that the
+answer is splitting the call, not built until a real CRM needs it.
+
+**Before either setting is relied on.** 32,768 and 600 s are untested on
+the call the product makes.
+- **What is known:** the SDK did not refuse a non-streaming request at
+  32,768 and 600 s before sending it. That was shown with a string that
+  is not a key, which got as far as Anthropic's 401.
+- **What is not known:** that such a call completes. No non-streaming
+  call was made above 16,384, and none ran longer than the product's
+  current 300 s.
+- **So T.2 confirms it on `run_completion` itself,** with a real call
+  that writes more than 16,384 tokens, or it moves the product's call to
+  streaming and measures that.
+
+**Citations: the check works, and how much it finds depends on the
+document.**
+- **RocketCyber:** 71 of 72 quotes found, then 78 of 80.
+- **Datto RMM:** 40 of 64, then 70 of 76. The misses were then read one
+  by one; see the next block. None was absent from the document.
+- Every entry came back with at least one citation and with reasoning,
+  on all four runs.
+
+**Why Datto RMM verified at 62%: every one of the 24 quotes is in the document (read one by one, 2026-12-29).** None was absent. Jarrod asked for the split before the prompt is written, because the two answers have opposite consequences: an absent quote means the check works, and a present one means the check is manufacturing "unverified".
+
+| What stopped the match | Run 1 (24 misses) | Run 2 (6 misses) |
+|---|---|---|
+| The quote is absent from the document | 0 | 0 |
+| The model put its own bracketed note inside the quote | 18 | 0 |
+| The same, and a line-break hyphen as well | 2 | 0 |
+| A line-break hyphen only: a verbatim quote the matcher missed | 4 | 6 |
+
+- **The bracketed note.** The CRM is a table whose first cell names the
+  objective. The model carried that into the quote as its own
+  annotation, as in `... this objective. [AC.L2-3.1.8[a]] CUSTOMER is
+  responsible ...`, or closed a quote with `[AU.L2-3.3.1 objectives a
+  through f]` or `[repeated for all IA.L2-3.5.4 through IA.L2-3.5.11
+  objectives]`. The words either side are in the document, in order.
+  The quote as given is not, so the check did what it says. **This is
+  the model not quoting verbatim, and its fix is the prompt.** Run 2,
+  same prompt, did it on none of its 76 citations, so it is unstable
+  behaviour, not a property of the document.
+- **The line-break hyphen.** The PDF's text has `agent- equipped`,
+  `replay- resistant`, `sign- on`, `security- related`, `installed-
+  systems` and `ac.l2- 3.1.1[d]`, where a line wrapped after a hyphen.
+  The model quotes `agent-equipped`, correctly. **These are false
+  "unverified" verdicts on true quotes: 4 of run 1's 24 and all 6 of
+  run 2's.** `recommendation_check`'s docstring already says a word
+  hyphenated across a line break is not rejoined and comes back
+  unverified. That was written as an accepted limit. On this CRM it is
+  every miss a careful run made.
+- **How it was read.** Each miss was printed beside the closest passage
+  of the extracted text and read, then each was re-tested with one
+  change at a time: the bracketed note treated as a gap, the hyphen
+  rejoined, or both. All 24 and all 6 were then found. Offline, in a
+  container from live's image with no network; the test's matcher is
+  analysis only, not the product's.
+- **What it means for T.2, undecided:**
+  - the prompt says a quote is copied characters only, with nothing
+    added inside it, and names the bracketed-id case;
+  - the matcher's treatment of a hyphen followed by a line break is a
+    decision, because the module's rule is that nothing normalised may
+    make an absent passage present;
+  - with both, Datto RMM's two runs would have verified 64 of 64 and 76
+    of 76. That is this document, not a forecast.
+
+**Run-to-run disagreement on one CRM: evidence, not a caveat.** The same
+RocketCyber document, the same prompt, two runs:
+
+| Control | Run 1 | Run 2 | Held back? |
+|---|---|---|---|
+| CM.L2-3.4.2 | `shared`, `customer_system` | `shared`, `platform_only` | run 1: no; run 2: H6 |
+| MA.L2-3.7.1 | `shared`, `customer_system` | `shared`, `platform_only` | run 1: no; run 2: H6 |
+| SC.L2-3.13.15 | `provider_satisfies`, `platform_only` | `shared`, `platform_only` | no, on either |
+
+- **Two rows flipped between credited and never credited.**
+  `customer_system` is credited at activation and `platform_only` is
+  excluded, so on those two controls one run would credit the customer's
+  environment and the next would not.
+- **This is observed support for never bulk-accepting a coverage
+  basis** (section 5.4), which until now rested on reasoning alone.
+- **The held-back list did not catch them, and was not built to.** On
+  the runs that said `customer_system`, every citation was verified and
+  the labels were mixed, so H2 and H3 passed and nothing held the row.
+  A citation shows a passage exists. It does not show which answer the
+  passage supports.
+- **The classification that flipped would have been bulk-acceptable
+  both ways:** SC.L2-3.13.15 was held back on neither run. Its basis was
+  `platform_only` on both, so nothing is credited whichever is accepted.
+  That was this row's luck, not a rule.
+- **The held-back list gives no protection against run-to-run
+  instability** (Jarrod, 2026-12-29). Never bulk-accepting a coverage
+  basis is the whole guard, which is the argument for it.
+- **Decided for T.3 (Jarrod, 2026-12-29): `provider_satisfies` is not
+  bulk-acceptable at all.** It is the value that writes into the
+  responsibility matrix and the SSP, and the model is now demonstrably
+  unstable about it on a real CRM. This closes the classification gap
+  by rule, where SC.L2-3.13.15 was closed only by its basis.
+- **Decided for T.3: no two-run comparison.** It doubles the cost for
+  partial protection against a decision a person has to make anyway.
+
+**Bench hygiene.** The key went in by a prompt on the host and was
+stored encrypted in the bench's own database. The bench was torn down
+the same day: no container, volume or clone of it remains, and live's
+five containers were untouched. The model's six raw responses are kept
+on the host in `~claude/t2m/out`.
+
 **`assists` and H7 are gone (2026-12-29, branch `remove-assists`).**
 Coverage basis has two values, and the held-back list is H1 to H6 and
 H8. Where this entry describes `assists`, the legend's line about it,
