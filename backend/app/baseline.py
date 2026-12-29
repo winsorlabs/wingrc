@@ -53,8 +53,8 @@ class ControlEntry:
     evidence: list[EvidenceSpec] = field(default_factory=list)
     note: str | None = None
     scope_note: str | None = None
-    # WHERE the vendor's coverage applies -- customer_system | platform_only |
-    # assists. None on customer_owns entries (moot -- minimization already
+    # WHERE the vendor's coverage applies -- customer_system | platform_only.
+    # None on customer_owns entries (moot -- minimization already
     # zeroes evidence/contribution for those). None on provider_satisfies/
     # shared entries means "not yet reviewed" -- baseline_import.validate()
     # requires a reviewer set this explicitly before apply; the AI pipeline

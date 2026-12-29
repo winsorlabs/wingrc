@@ -14,7 +14,8 @@ export const COLUMN_HELP = {
     "product touches, the customer still owns.",
   systems:
     "Where the tool's part happens. The customer's systems, or only the vendor's own platform, " +
-    "which is never credited. Assists is credited exactly like the customer's systems at activation.",
+    "which is never credited. If the tool helps but does not do the whole job, choose the " +
+    "customer's systems and say what it does not do under “What the vendor does” and in the row's note.",
   source:
     "Where this row came from: the uploaded document, or a web page that research added. A web " +
     "page can add a row; it never overrides a control the CRM disclaims.",
@@ -123,7 +124,11 @@ export const PROBLEM_TEXT: Record<string, KindText> = {
   coverage_basis_invalid: {
     severity: "wrong",
     marker: "Choose on whose systems",
-    detail: (v) => `“${v}” is not one of the answers to on whose systems.`,
+    detail: (v) =>
+      v === "assists"
+        ? "“assists” was removed: it was credited exactly like the customer's systems. Choose the " +
+          "customer's systems, and say what the tool does not do under “What the vendor does”."
+        : `“${v}” is not one of the answers to on whose systems.`,
     banner: (n) => `${rows(n)} ${has(n)} an answer to “On whose systems?” that is not one of the choices`,
   },
   objectives_malformed: {

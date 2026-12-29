@@ -245,7 +245,6 @@ class ProductOut(BaseModel):
     shared_count: int
     customer_owns_count: int
     customer_system_count: int
-    assists_count: int
     platform_only_count: int
     # Baseline versioning (roadmap item P). pinned_version_number is the
     # version this org's OrgProduct is actually pinned to (None if never
@@ -945,7 +944,6 @@ def list_products_for_assessment(
                 shared_count=c.get("shared", 0),
                 customer_owns_count=c.get("customer_owns", 0),
                 customer_system_count=b.get("customer_system", 0),
-                assists_count=b.get("assists", 0),
                 platform_only_count=b.get("platform_only", 0),
                 pinned_version_number=pinned_number,
                 current_version_number=current_number,

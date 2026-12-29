@@ -104,7 +104,6 @@ HELD_BACK_REASONS: dict[str, str] = {
         "from the vendor's documentation."
     ),
     "H6": "The row's own text reads as a disclaim, but the recommendation credits the vendor.",
-    "H7": "Assists is recommended without a verified citation.",
     "H8": "The row has a validation problem.",
 }
 
@@ -224,8 +223,8 @@ class RowFacts:
     by the reason named beside it."""
 
     recommended_classification: str  # H4, H5, H6
-    recommended_coverage_basis: str | None  # H3, H4, H5, H7
-    citations: tuple[CheckedCitation, ...]  # H2, H3, H5, H7
+    recommended_coverage_basis: str | None  # H3, H4, H5
+    citations: tuple[CheckedCitation, ...]  # H2, H3, H5
     document_classification: str | None = None  # H1: the CRM's own value for this control
     research_classification: str | None = None  # H1: what web research proposed
     research_disclaim_conflict: bool = False  # H1: merge_research's flag on this control
@@ -268,8 +267,6 @@ def held_back(row: RowFacts) -> tuple[str, ...]:
         reasons.append("H5")
     if cls in _CREDITING and _disclaims_coverage(*row.row_texts):
         reasons.append("H6")
-    if basis == "assists" and not verified:
-        reasons.append("H7")
     if row.has_validation_problem:
         reasons.append("H8")
     return tuple(reasons)

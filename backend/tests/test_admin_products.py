@@ -281,6 +281,47 @@ controls:
     assert any("customer_owns must not carry evidence" in p for p in problems)
 
 
+def test_dry_run_refuses_assists_and_says_what_to_write(admin_client, db_session):
+    """`assists` was a coverage basis until migration 0081. A file that
+    still carries it is refused on a crediting row and on a customer_owns
+    one, and told to use customer_system and the row's text."""
+    seed = _seed_framework_and_control(db_session)
+    old_yaml = f"""
+product:
+  key: old-tool
+  name: Old Tool
+  provider: Acme
+  category: ESP
+controls:
+  - control: {seed["ctrl"].control_id}
+    classification: shared
+    coverage_basis: assists
+""".encode()
+    r = admin_client.post(
+        "/admin/products/import/dry-run",
+        files={"file": ("old-tool.yaml", old_yaml, "application/x-yaml")},
+    )
+    assert r.status_code == 200
+    problems = [p for p in r.json()["problems"] if "coverage_basis" in p]
+    assert len(problems) == 1, problems
+    assert "'assists' was removed" in problems[0]
+    assert "Use 'customer_system'" in problems[0]
+
+    r = admin_client.post(
+        "/admin/products/import/dry-run",
+        files={
+            "file": (
+                "old-tool.yaml",
+                old_yaml.replace(b"classification: shared", b"classification: customer_owns"),
+                "application/x-yaml",
+            )
+        },
+    )
+    problems = [p for p in r.json()["problems"] if "coverage_basis" in p]
+    assert len(problems) == 1, problems
+    assert "'assists' was removed" in problems[0]
+
+
 def test_import_dry_run_warns_on_affected_orgs(admin_client, db_session):
     product = _seed_product(db_session, published=True)
     org = Organization(name=f"AffectedOrg-{uuid.uuid4().hex[:6]}")
