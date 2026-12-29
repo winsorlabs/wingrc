@@ -20458,8 +20458,10 @@ next: the second run batched nothing. That run used 84% of the cap.
 - **A cut-off response fails the job** with a message saying so. It
   returns no partial rows.
 
-**Proposed, not set:** 32,768 output tokens and 600 s for the document
-call, which holds about 65 rows with recommendations. Past that the
+**Raising the cap is required, not headroom (Jarrod, 2026-12-29):**
+Datto RMM, the largest tool on live, already uses 84% of it. Proposed,
+and not set until confirmed as below: 32,768 output tokens and 600 s
+for the document call, which holds about 65 rows with recommendations. Past that the
 answer is splitting the call, not built until a real CRM needs it.
 
 **Before either setting is relied on.** 32,768 and 600 s are untested on
@@ -20549,9 +20551,16 @@ RocketCyber document, the same prompt, two runs:
   both ways:** SC.L2-3.13.15 was held back on neither run. Its basis was
   `platform_only` on both, so nothing is credited whichever is accepted.
   That was this row's luck, not a rule.
-- **For T.3:** two runs of one document can disagree on a
-  classification with every citation verified. Whether bulk accept
-  should compare two runs is a question for T.3's design.
+- **The held-back list gives no protection against run-to-run
+  instability** (Jarrod, 2026-12-29). Never bulk-accepting a coverage
+  basis is the whole guard, which is the argument for it.
+- **Decided for T.3 (Jarrod, 2026-12-29): `provider_satisfies` is not
+  bulk-acceptable at all.** It is the value that writes into the
+  responsibility matrix and the SSP, and the model is now demonstrably
+  unstable about it on a real CRM. This closes the classification gap
+  by rule, where SC.L2-3.13.15 was closed only by its basis.
+- **Decided for T.3: no two-run comparison.** It doubles the cost for
+  partial protection against a decision a person has to make anyway.
 
 **Bench hygiene.** The key went in by a prompt on the host and was
 stored encrypted in the bench's own database. The bench was torn down

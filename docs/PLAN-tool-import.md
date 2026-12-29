@@ -646,6 +646,11 @@ nearly every row is invalid.
       citation verified, which is observed support for never
       bulk-accepting a coverage basis.
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
+  - **`provider_satisfies` is never bulk-acceptable (Jarrod,
+    2026-12-29).** Two runs of one CRM gave `provider_satisfies` and
+    `shared` for the same control with every citation verified and
+    nothing held back (`docs/roadmap.md`, "T.2's first bench step,
+    measured"). No two-run comparison is built.
   - The migration; the apply checks; copying provenance forward on
     re-import.
   - A test per held-back reason; H5 tested on its own.
