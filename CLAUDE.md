@@ -727,8 +727,11 @@ the same assessment objective being assessed as MET". This file said so
 from 2026-07-11 while the code deducted. On 2026-11-05 the file was
 rewritten to match the code; the regulation shows the file had been
 right (`docs/roadmap.md`, "N/A objectives stop deducting").
-`inherited`'s place in that set has not been checked against the
-authority (`docs/roadmap.md`, "What inherited means for the score is
+`inherited`'s place in that set was checked on 2026-12-29: the
+Assessment Guide (v2.13, page 11) scores a requirement an outside
+provider performs MET "if adequate evidence is provided". The score is
+right; nothing asks for the evidence or the provider's name
+(`docs/roadmap.md`, "What inherited means for the score is
 unchecked").
 `engine.py:recompute_sprs` is the single write path for
 `assessment.sprs_score` — every mutation that can change a control's status

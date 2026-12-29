@@ -8627,6 +8627,78 @@ Then #159's walk can run.
   generate was open (`generate-jobs-open` printed nothing). The gate
   accepted on try 2, at 5 s.
 
+### What inherited means for the score is unchecked -- recorded 2026-11-10; read against the authority 2026-12-29
+
+**Read against the authority on 2026-12-29: scoring `inherited` as satisfying is right, and the score does not move.** What is left is not a scoring question, and it is folded into "The rule that nothing is met without evidence has no code behind it" (Jarrod, 2026-12-29). What follows the rule is the entry as it stood.
+
+**The sources,** read from the documents and not recalled:
+- 32 CFR 170.24, 170.16, 170.19 and 170.4, read at Cornell LII (eCFR
+  redirected an automated fetch);
+- the CMMC Assessment Guide Level 2, v2.13, September 2024
+  (`docs/reference/AssessmentGuideL2v2.pdf`, committed the same day).
+
+**What they say.**
+- **There is no "inherited" finding.** 170.24(b) has three: MET, NOT MET
+  and NOT APPLICABLE. The word "inherit" appears nowhere in those four
+  sections or in the guide's 276 pages (a text search of the PDF).
+- **A requirement an outside party performs is scored MET, on evidence.**
+  The guide, page 11: "Satisfaction of security requirements may be
+  accomplished by other parts of the enterprise or an External Service
+  Provider (ESP), as defined in 32 CFR § 170.4. A security requirement is
+  considered MET if adequate evidence is provided that the enterprise or
+  External Service Provider (ESP), implements the requirement
+  objectives." It names cloud service providers, managed service
+  providers and managed security service providers.
+- **What must be documented.** The provider's use, its relationship to
+  the organisation and the services provided are documented in the SSP,
+  and its responsibility matrix is documented or referred to there
+  (170.16(c)(2)(iii) and (c)(3)). Its services are assessed inside the
+  organisation's own assessment (170.19(c)(2)).
+
+**What that means here.**
+- **`inherited` stays in `SATISFYING_STATUSES`.** The authority scores it
+  MET, so no stored score changes and `sprs-rescore` has nothing to do.
+- **The gap is the condition, not the score.** MET is "if adequate
+  evidence is provided". WinGRC lets anyone choose Inherited from the
+  status menu, and nothing asks for evidence, a provider or a
+  responsibility matrix. That is "met without evidence" on a second
+  status.
+- **The provider's name is a requirement, not a nicety.** 170.16(c)
+  wants the provider's use and services in the SSP, so the bundle needs
+  the name whatever the status screen does. Nothing stores it today.
+- **The code's own definition is narrower than the authority's.**
+  `assessment.py` says "satisfied by external authorized system (CSP /
+  FedRAMP ATO)". The guide covers any ESP and other parts of the
+  enterprise.
+- **"Inherited" on a bundle page is WinGRC's label.** An assessor
+  records MET. The label is harmless only beside the provider's name.
+
+**A correction, recorded because it is the reason the PDF is now in the
+repository.** Before the guide was read, the session reported that it
+had a section on inherited objectives. That was recalled from an older
+revision. v2.13 has no such section. The claim was withdrawn the same
+day, when the file was read.
+
+---
+
+**`inherited` is in `SATISFYING_STATUSES` and does not deduct, and its
+regulatory basis has never been checked.** It is the same class of
+defect as N/A: a status whose scoring was decided without reading the
+authority. Being long-standing is no evidence it is right; that was true
+of N/A as well.
+
+**What the regulation does recognise, unread against WinGRC's meaning:**
+170.24(b)(1)(i), "Enduring exceptions when described, along with any
+mitigations, in the system security plan shall be assessed as MET." The
+CMMC documents also treat requirements met by an External Service
+Provider. Whether WinGRC's `inherited` means either of these, something
+narrower, or something the regulation does not score as met, is open.
+
+**Not scoped here,** and not to be assumed fine. When it is taken up, it
+is checked against 32 CFR 170 and the Assessment Guide before any code
+moves. If the score changes, `wingrc sprs-rescore` is the path for
+stored scores.
+
 ### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
 
 **The first defect found that degrades the product for everyone at once**
@@ -20845,26 +20917,6 @@ objective a person judged on a real tenant. That takes a baseline
 re-import that adds a control, and a tenant pinned behind it, so it is
 rare. The summary would say when it happens.
 
-### What inherited means for the score is unchecked -- recorded 2026-11-10
-
-**`inherited` is in `SATISFYING_STATUSES` and does not deduct, and its
-regulatory basis has never been checked.** It is the same class of
-defect as N/A: a status whose scoring was decided without reading the
-authority. Being long-standing is no evidence it is right; that was true
-of N/A as well.
-
-**What the regulation does recognise, unread against WinGRC's meaning:**
-170.24(b)(1)(i), "Enduring exceptions when described, along with any
-mitigations, in the system security plan shall be assessed as MET." The
-CMMC documents also treat requirements met by an External Service
-Provider. Whether WinGRC's `inherited` means either of these, something
-narrower, or something the regulation does not score as met, is open.
-
-**Not scoped here,** and not to be assumed fine. When it is taken up, it
-is checked against 32 CFR 170 and the Assessment Guide before any code
-moves. If the score changes, `wingrc sprs-rescore` is the path for
-stored scores.
-
 ### The bench runs as the owner, so it cannot see an RLS defect -- recorded 2026-11-10
 
 **Half fixed 2026-11-23:** a bench clone set up by the guide now serves
@@ -22154,7 +22206,28 @@ linked list changes no control status or score (L.4).
 - **Teardown:** the host's lists match their before-lists; live was
   untouched.
 
-### The rule that nothing is met without evidence has no code behind it
+### The rule that nothing is met without evidence has no code behind it -- found 2026-11-02; decided 2026-12-29: warn at marking, `inherited` included
+
+**Decided 2026-12-29 (Jarrod): warn at the moment of marking, for `met` and `inherited` alike. Not built; the scope is being agreed first.**
+- **Not refuse.** That stops someone recording a true state while they
+  gather evidence, and assessment is iterative.
+- **Not restate.** That changes nothing.
+- **Why a warning.** It puts the requirement in front of the person
+  while they are making the claim. The readiness bars already show
+  Implementation, RACI and Evidence on every objective, so the gap stays
+  visible afterwards. This is wiring, not building.
+- **`inherited` is in the same decision** ("What inherited means for the
+  score is unchecked", read 2026-12-29): the authority scores it MET "if
+  adequate evidence is provided".
+- **For `inherited`, also ask who the provider is. This is not a
+  nicety:** 32 CFR 170.16(c) requires the provider's use and services in
+  the SSP, so the bundle needs that name whatever the status screen
+  does.
+- **To be scoped before anything is built (Jarrod):** what the warning
+  looks like on an objective nobody will ever attach evidence to. The
+  two cases are `customer_owns` objectives and evidence held outside
+  WinGRC, listed below. A warning that cannot be satisfied is the
+  banner problem again.
 
 **Found 2026-11-02. Recorded, not scoped.** CLAUDE.md's first hard rule
 says: "Nothing is 'met' without confirmed config + attached evidence."
@@ -22425,13 +22498,16 @@ image) and Z (screen tests as a product-wide expectation).
 **Exceptions, taken in a gap between those slices.** They change what
 the SSP and the CRM assert, not what the product can do, so they are
 closed before a bundle goes to a real assessor:
-- "What inherited means for the score is unchecked";
 - "The rule that nothing is met without evidence has no code behind
   it".
 
 The third, "`coverage_basis = assists` is credited exactly like
 `customer_system`", was closed on 2026-12-29 by removing the value,
-before T.2. Its entry stays in Planned until the walk.
+before T.2. Its entry stays in Planned until the walk. The second,
+"What inherited means for the score is unchecked", was read against
+the authority the same day (Done): the score is right, and what is
+left is part of the met-without-evidence entry, which now covers both
+statuses.
 
 ---
 
