@@ -22208,7 +22208,7 @@ linked list changes no control status or score (L.4).
 
 ### The rule that nothing is met without evidence has no code behind it -- found 2026-11-02; decided 2026-12-29: warn at marking, `inherited` included
 
-**Decided 2026-12-29 (Jarrod): warn at the moment of marking, for `met` and `inherited` alike. Not built; the scope is being agreed first.**
+**Decided 2026-12-29 (Jarrod): warn at the moment of marking, for `met` and `inherited` alike. Not built; scoped below, and it comes after T.2.**
 - **Not refuse.** That stops someone recording a true state while they
   gather evidence, and assessment is iterative.
 - **Not restate.** That changes nothing.
@@ -22223,11 +22223,59 @@ linked list changes no control status or score (L.4).
   nicety:** 32 CFR 170.16(c) requires the provider's use and services in
   the SSP, so the bundle needs that name whatever the status screen
   does.
-- **To be scoped before anything is built (Jarrod):** what the warning
-  looks like on an objective nobody will ever attach evidence to. The
-  two cases are `customer_owns` objectives and evidence held outside
-  WinGRC, listed below. A warning that cannot be satisfied is the
-  banner problem again.
+- **Scoped before anything was built (Jarrod):** what the warning
+  looks like on an objective nobody will ever attach evidence to. A
+  warning that cannot be satisfied is the banner problem again.
+
+**The scope, agreed 2026-12-29 (Jarrod's four answers). Not built. It comes after T.2.**
+
+**What the warning is.** When a person marks an objective Met or
+Inherited and it has no live evidence link, the status still saves, and
+a line appears on that row saying nothing is attached and that an
+assessor scores this on evidence. It offers Attach and Add a reference.
+It goes when the row has a live link, and it does not come back on its
+own: the readiness bar's Evidence segment carries the gap from then on.
+The text is the same on every objective whatever its responsibility,
+which follows the readiness bars' decision of 2026-11-17.
+
+1. **A reference satisfies it.** WinGRC already has the kind: a title
+   and a location, with no file, added from the objective's evidence
+   section by anyone who may edit the org, the customer's own contact
+   included. That covers the two cases that had no answer:
+   - **`customer_owns` objectives:** the customer, or the MSP on their
+     word, records where the customer holds it;
+   - **evidence held outside WinGRC:** the reference names the document
+     or the system.
+
+   **A reference is an assertion about where evidence is. It is not
+   evidence, and nothing verifies it.** WinGRC does not open the
+   location, check that anything is there, or check that it shows what
+   the title says. That is the honest cost of warning rather than
+   refusing. **"The warning cleared" must never read as "an assessor has
+   seen it":** it means a person said where to look.
+2. **A reference is allowed for an interview-only objective too.**
+   Interview is one of NIST SP 800-171A's three methods, beside examine
+   and test, so "the administrator will demonstrate this" is a complete
+   answer, not a missing one. A row that can never clear on a correct
+   state is the banner problem at row scale. (The first proposal said a
+   reference could name "the system and who will demonstrate it" in its
+   table and the opposite in the next paragraph. The table was right.)
+3. **For `inherited`, the provider's name is free text,** asked at
+   marking and not required, in one new column on the objective's
+   state. The bundle prints it beside each Inherited objective, and
+   prints that no provider was named when none was. An ESP is an
+   organisation, not a contact, so the contact model would have to bend
+   to hold one. **What would trigger structuring it:**
+   - the same provider typed across many objectives;
+   - the bundle needing more than a name. 170.16(c) wants the provider's
+     use and services documented, and a name alone does not carry that.
+4. **After T.2.** `assists` went first because H7 depended on it. This
+   has no such coupling, and T.2 has already lost its place to the
+   timeout, the nginx defect and three weeks. It moves ahead only if a
+   bundle is going to a real assessor before T.2 lands.
+
+**What the slice does not do:** change a score, refuse a status, or
+touch `pending_evidence` and the magic loop.
 
 **Found 2026-11-02. Recorded, not scoped.** CLAUDE.md's first hard rule
 says: "Nothing is 'met' without confirmed config + attached evidence."
@@ -22486,20 +22534,25 @@ either way.
 **The order, decided 2026-12-03 (Jarrod), so it is not reopened at
 every planning session:**
 
-1. Tool Import T.2 (`docs/PLAN-tool-import.md`);
-2. Tool Import T.3;
-3. the kiosk ("Kiosk pages: visitor sign-in");
-4. N, the document library (N.4 and N.5, `docs/PLAN-document-library.md`).
+1. Tool Import T.2 (`docs/PLAN-tool-import.md`), its bench measurement
+   first;
+2. the met-and-inherited warning ("The rule that nothing is met without
+   evidence has no code behind it"), placed here on 2026-12-29. It
+   moves ahead of T.2 only if a bundle is going to a real assessor
+   before T.2 lands;
+3. Tool Import T.3;
+4. the kiosk ("Kiosk pages: visitor sign-in");
+5. N, the document library (N.4 and N.5, `docs/PLAN-document-library.md`).
 
 **Waiting, and not to be proposed again until T.2, T.3 or the kiosk is
 done:** the rest of Q, O (the public docs site), R (deploy the scanned
 image) and Z (screen tests as a product-wide expectation).
 
-**Exceptions, taken in a gap between those slices.** They change what
-the SSP and the CRM assert, not what the product can do, so they are
-closed before a bundle goes to a real assessor:
-- "The rule that nothing is met without evidence has no code behind
-  it".
+**The three exceptions of 2026-12-03 are placed or closed (2026-12-29).**
+They changed what the SSP and the CRM assert, not what the product can
+do, so they were to be closed before a bundle goes to a real assessor.
+The first, "The rule that nothing is met without evidence has no code
+behind it", is decided and scoped, and is item 2 above.
 
 The third, "`coverage_basis = assists` is credited exactly like
 `customer_system`", was closed on 2026-12-29 by removing the value,
