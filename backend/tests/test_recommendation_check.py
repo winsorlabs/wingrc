@@ -12,8 +12,10 @@ import pytest
 from app.recommendation_check import (
     EMPTY,
     HELD_BACK_REASONS,
+    HYPHENS_DROPPED,
     MAX_ELISION_GAP,
     NOT_FOUND,
+    STRICT,
     TOO_SHORT,
     UNKNOWN_SOURCE,
     VERIFIED,
@@ -117,8 +119,6 @@ def test_what_normalisation_lets_through(quote):
     [
         # paraphrase is not a quote
         ("RocketCyber requires MFA for every admin login to its platform", NOT_FOUND),
-        # a word hyphenated across a line break is not rejoined (module docstring)
-        ("Traffic is protected by encryption in transit", NOT_FOUND),
         # fragments out of order
         ("alerts the SOC within fifteen minutes ... The RocketCyber agent monitors", NOT_FOUND),
         # a short fragment would glue two passages into a claim neither makes
@@ -130,6 +130,80 @@ def test_what_normalisation_lets_through(quote):
 )
 def test_what_normalisation_does_not_let_through(quote, outcome):
     assert _one("crm", quote).outcome == outcome
+
+
+def test_the_strict_pass_is_tried_first_and_the_pass_is_recorded():
+    # In the source as written: strict, though the looser pass would find it too.
+    strict = _one("web:rocketcyber.com", "watches every agent-enrolled endpoint around the clock")
+    assert (strict.outcome, strict.matched_by) == (VERIFIED, STRICT)
+    # A word the PDF broke across a line ("encryp-\ntion"): the second pass only.
+    broken = _one("crm", "Traffic is protected by encryption in transit")
+    assert (broken.outcome, broken.matched_by) == (VERIFIED, HYPHENS_DROPPED)
+    # A compound the PDF wrapped after its hyphen ("agent- equipped").
+    wrapped = Source(
+        text="directing authorized communications solely to agent-\nequipped systems.",
+        vendor_documentation=True,
+    )
+    (c,) = verify_citations(
+        [Citation("datto", "authorized communications solely to agent-equipped systems")],
+        {"datto": wrapped},
+    )
+    assert (c.outcome, c.matched_by) == (VERIFIED, HYPHENS_DROPPED)
+    # Nothing unverified claims a pass.
+    for quote in ("RocketCyber requires MFA for every admin login", "audit logging", ""):
+        assert _one("crm", quote).matched_by is None
+    assert _one("nowhere", "Traffic is protected by encryption in transit").matched_by is None
+
+
+def test_the_second_pass_finds_only_what_differs_by_a_hyphen():
+    text = "The relay re-signs each agent- equipped system nightly."
+    src = {"d": Source(text=text, vendor_documentation=True)}
+
+    def check(quote):
+        (c,) = verify_citations([Citation("d", quote)], src)
+        return c.outcome, c.matched_by
+
+    # The accepted collision: a hyphen is the only difference.
+    assert check("The relay resigns each agent-equipped system") == (VERIFIED, HYPHENS_DROPPED)
+    # A different letter, digit or word is still absent on both passes.
+    assert check("The relay re-signs each agent-equipped server nightly") == (NOT_FOUND, None)
+    assert check("The relay re-signs every agent-equipped system") == (NOT_FOUND, None)
+    assert check("The relay re-signed each agent-equipped system") == (NOT_FOUND, None)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "[AC.L2-3.1.8[a]]",
+        "[KASEYA fully satisfies this]",
+        "(see AC.L2-3.1.8)",
+        "[repeated for all IA.L2-3.5.4 through IA.L2-3.5.11 objectives]",
+    ],
+)
+def test_a_note_the_model_added_inside_a_quote_is_never_treated_as_a_gap(note):
+    """Normalise what extraction did to the text, never what the model
+    added (module docstring). Both halves are in the source, adjacent and
+    in order; the note between them is the model's, so the quote fails."""
+    src = {
+        "d": Source(
+            text=(
+                "AC.L2-3.1.8[a] KASEYA holds no responsibility in meeting this objective. "
+                "CUSTOMER is responsible for establishing measures to limit unsuccessful "
+                "logon attempts."
+            ),
+            vendor_documentation=True,
+        )
+    }
+    first = "KASEYA holds no responsibility in meeting this objective."
+    second = (
+        "CUSTOMER is responsible for establishing measures to limit unsuccessful "
+        "logon attempts."
+    )
+    (plain,) = verify_citations([Citation("d", f"{first} {second}")], src)
+    assert plain.verified, "fixture must verify without the note or this test proves nothing"
+    for quote in (f"{first} {note} {second}", f"{first} {note}"):
+        (c,) = verify_citations([Citation("d", quote)], src)
+        assert (c.outcome, c.matched_by) == (NOT_FOUND, None), quote
 
 
 def test_an_elided_quote_spanning_more_than_the_gap_is_unverified():
