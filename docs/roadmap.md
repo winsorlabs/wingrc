@@ -22208,7 +22208,7 @@ linked list changes no control status or score (L.4).
 
 ### The rule that nothing is met without evidence has no code behind it -- found 2026-11-02; decided 2026-12-29: warn at marking, `inherited` included
 
-**Decided 2026-12-29 (Jarrod): warn at the moment of marking, for `met` and `inherited` alike. Not built; scoped below, and it comes after T.2.**
+**Decided 2026-12-29 (Jarrod): warn at the moment of marking, for `met` and `inherited` alike. Not built; scoped below, and it comes after T.2 and T.3.**
 - **Not refuse.** That stops someone recording a true state while they
   gather evidence, and assessment is iterative.
 - **Not restate.** That changes nothing.
@@ -22227,7 +22227,7 @@ linked list changes no control status or score (L.4).
   looks like on an objective nobody will ever attach evidence to. A
   warning that cannot be satisfied is the banner problem again.
 
-**The scope, agreed 2026-12-29 (Jarrod's four answers). Not built. It comes after T.2.**
+**The scope, agreed 2026-12-29 (Jarrod's four answers). Not built. It comes after T.2 and T.3.**
 
 **What the warning is.** When a person marks an objective Met or
 Inherited and it has no live evidence link, the status still saves, and
@@ -22269,10 +22269,12 @@ which follows the readiness bars' decision of 2026-11-17.
    - the same provider typed across many objectives;
    - the bundle needing more than a name. 170.16(c) wants the provider's
      use and services documented, and a name alone does not carry that.
-4. **After T.2.** `assists` went first because H7 depended on it. This
-   has no such coupling, and T.2 has already lost its place to the
-   timeout, the nginx defect and three weeks. It moves ahead only if a
-   bundle is going to a real assessor before T.2 lands.
+4. **After T.2 and T.3.** `assists` went first because H7 depended on
+   it. This has no such coupling, and T.2 has already lost its place to
+   the timeout, the nginx defect and three weeks. T.3 follows T.2
+   directly, which keeps the wizard work together and restores the
+   order of 2026-12-03. The warning moves ahead only if a bundle is
+   going to a real assessor before they land.
 
 **What the slice does not do:** change a score, refuse a status, or
 touch `pending_evidence` and the magic loop.
@@ -22536,11 +22538,13 @@ every planning session:**
 
 1. Tool Import T.2 (`docs/PLAN-tool-import.md`), its bench measurement
    first;
-2. the met-and-inherited warning ("The rule that nothing is met without
+2. Tool Import T.3. T.2 shows recommendations and nothing can be
+   accepted until T.3, so stopping between them would leave the wizard
+   half-finished where it is walked;
+3. the met-and-inherited warning ("The rule that nothing is met without
    evidence has no code behind it"), placed here on 2026-12-29. It
-   moves ahead of T.2 only if a bundle is going to a real assessor
-   before T.2 lands;
-3. Tool Import T.3;
+   moves ahead only if a bundle is going to a real assessor before
+   T.3 lands;
 4. the kiosk ("Kiosk pages: visitor sign-in");
 5. N, the document library (N.4 and N.5, `docs/PLAN-document-library.md`).
 
@@ -22552,7 +22556,7 @@ image) and Z (screen tests as a product-wide expectation).
 They changed what the SSP and the CRM assert, not what the product can
 do, so they were to be closed before a bundle goes to a real assessor.
 The first, "The rule that nothing is met without evidence has no code
-behind it", is decided and scoped, and is item 2 above.
+behind it", is decided and scoped, and is item 3 above.
 
 The third, "`coverage_basis = assists` is credited exactly like
 `customer_system`", was closed on 2026-12-29 by removing the value,
