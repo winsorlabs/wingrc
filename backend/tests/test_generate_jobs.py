@@ -378,7 +378,7 @@ def test_a_failure_names_its_step_and_retry_resumes_without_paying_twice(
     assert job["failed_step"] == "Web page 2 of 2"
     assert "529" in job["error"]
     assert job["steps_done"] == 2 and job["retryable"] and job["inputs_kept"]
-    assert provider.timeouts == [300, 120, 120]
+    assert provider.timeouts == [600, 120, 120]
 
     r = admin_client.post(f"/admin/products/generate-jobs/{job_id}/retry")
     assert r.status_code == 200 and r.json()["status"] == "queued"

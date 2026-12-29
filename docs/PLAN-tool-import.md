@@ -651,6 +651,19 @@ nearly every row is invalid.
       seen through in a second pass recorded on the citation; a note
       the model adds inside a quote is never a gap, and is the
       prompt's to prevent (`recommendation_check`'s docstring).
+    - **The backend is built (2026-12-29):** the prompt, the
+      `baseline_recommendation` record (`recommendations.py`,
+      migration 0082) and its read route. The model call is streamed,
+      with 32,768 output tokens and 600 s for the document call. Which
+      pass verified a citation stays in the record and is not shown
+      (Jarrod). No uploaded document is counted as the vendor's, so
+      H5 holds on every `provider_satisfies` row on the customer's
+      systems. Owed: one real model call through the product's path,
+      and the wizard's column.
+    - **For T.3, from the replay:** H6 held back 2 rows of 18 on one
+      run of a CRM and 15 on the next, because it matches the row's
+      wording. Decide what H6 reads before bulk accept is built on it
+      (`docs/roadmap.md`, "T.2's backend").
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
   - **`provider_satisfies` is never bulk-acceptable (Jarrod,
     2026-12-29).** Two runs of one CRM gave `provider_satisfies` and
