@@ -56,7 +56,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import generate_jobs
+from .. import generate_jobs, recommendations
 from ..ai import get_ai_provider
 from ..ai.none_ import NOT_CONFIGURED_MESSAGE, NullProvider
 from ..audit import log_event
@@ -667,6 +667,60 @@ def discard_generate_job(
     generate_jobs.delete_inputs(session, storage, job)
     session.commit()
     return _job_out(session, job)
+
+
+class RecommendedCitationOut(BaseModel):
+    source: str
+    quote: str
+    # True only when the code found the quote in the source it names.
+    verified: bool
+    outcome: str
+    # The model's own label for what the passage describes. A claim.
+    claimed_label: str | None
+
+
+class HeldBackOut(BaseModel):
+    code: str
+    reason: str
+
+
+class RecommendedRowOut(BaseModel):
+    row_index: int
+    control: list[str]
+    classification: str
+    coverage_basis: str | None
+    reasoning: str | None
+    citations: list[RecommendedCitationOut]
+    held_back: list[HeldBackOut]
+
+
+class RecommendationOut(BaseModel):
+    id: uuid.UUID
+    generate_job_id: uuid.UUID
+    product_key: str
+    route: str
+    model: str
+    created_at: datetime
+    applied_at: datetime | None
+    sources: list[dict[str, Any]]
+    rows: list[RecommendedRowOut]
+
+
+@router.get("/generate-jobs/{job_id}/recommendation", response_model=RecommendationOut)
+def get_generate_job_recommendation(
+    job_id: uuid.UUID, session: Session = Depends(get_session)
+) -> RecommendationOut:
+    """What the generate recommended for each row, and what the code found
+    when it checked each citation (recommendations.py). A row absent from
+    `rows` had no recommendation. Reading it changes nothing, and nothing
+    is accepted from it yet (Tool Import T.3). 404 when the generate has
+    none: it has not succeeded, its result was dropped, or it ran before
+    recommendations existed."""
+    _get_job(session, job_id)
+    rec = recommendations.for_job(session, job_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="This generate has no recommendation.")
+    return RecommendationOut(**recommendations.public(rec))
 
 
 @router.get("/{product_id}", response_model=ProductDetailOut)

@@ -12,6 +12,18 @@ Pipeline:
 
 Nothing is written anywhere — the caller decides what to do with the candidate.
 
+Since Tool Import T.2 (2026-12-29) the same call also returns, per entry, a
+recommendation for the reviewer: a coverage basis, the reasoning, and the
+passages it relied on (docs/PLAN-tool-import.md, section 5.3). They come back
+beside the entry (`DocumentIngest.recommendations`), never in it: **a
+recommended coverage basis is not written into the row**, whose
+`coverage_basis` stays unset for a person to answer. A quote is only a claim
+until `recommendation_check.verify_citations` finds it in the document it
+names; the prompt's rules for a quote exist because that check fails a quote
+with anything added to it, by design (that module's docstring). Tests:
+`test_a_recommended_coverage_basis_never_reaches_the_row` and the rest of
+`tests/test_document_recommendations.py`.
+
 When two documents are supplied (typical: an MSP baseline + the vendor CRM),
 the prompt instructs the model to cross-reference them: the baseline resolves
 which product is authoritative per control family; the CRM resolves the
@@ -31,6 +43,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -42,6 +55,7 @@ from ..baseline import (
     EvidenceSpec,
     ProductMeta,
 )
+from ..recommendation_check import Citation, RawRecommendation
 
 # ~4 chars/token is a conservative rule of thumb for English prose and table
 # text. This caps combined input at roughly 150k tokens, leaving headroom
@@ -51,11 +65,19 @@ from ..baseline import (
 # rather than failing with a clear message.
 _MAX_INPUT_CHARS = 600_000
 
-# Output cap for this call specifically -- a comprehensive CRM covering many
-# controls can plausibly exceed the AIProvider default (8192, sized for
-# shorter completions like practitioner-notes generation). This is a
-# parameter change only; the extraction prompt itself is untouched.
-_INGEST_MAX_TOKENS = 16384
+# Output cap for the document call. Planned per row, every row its own
+# entry: with the recommendation fields an entry cost 460 to 539 output
+# tokens on two real CRMs, and the model's batching moved one CRM from 21
+# entries to 30 between runs (docs/roadmap.md, "T.2's first bench step,
+# measured"). At about 500 tokens a row this holds about 64 rows. The
+# 16,384 it replaces held about 32, and Datto RMM alone has 30, so the
+# raise is required, not headroom. A response that reaches the cap is
+# refused as cut off (connectors/ai.py), never parsed.
+_INGEST_MAX_TOKENS = 32768
+
+# A model that returns hundreds of citations for one entry is not citing.
+_MAX_CITATIONS_PER_ENTRY = 12
+_COVERAGE_BASES = ("customer_system", "platform_only")
 
 # Below this many characters of extracted text, treat a document as
 # effectively empty rather than send it to the AI provider. Deliberately
@@ -106,6 +128,46 @@ Batch an entire control family into one entry (with "control" as a list) when \
 the document disclaims the whole family in a single statement \
 (e.g. "the customer's IdP is responsible for all IA controls").
 
+Recommendation fields — return these three for every entry in "controls". \
+They are a recommendation to a human reviewer, who decides.
+
+  "coverage_basis": where the product's part of this control happens. One of:
+      "customer_system" – on the customer's own systems (their endpoints, \
+servers, network, accounts);
+      "platform_only"   – only on the vendor's own platform, portal or \
+infrastructure.
+    Use null when the classification is customer_owns.
+  "reasoning": one or two sentences saying why you chose this classification \
+and this coverage_basis.
+  "citations": the passages you relied on. Each is an object:
+      {"source": "<the document's name, exactly as written after '=== Source:'>",
+       "quote": "<a passage from that document; see the rules below>",
+       "label": "customer_systems" or "vendor_platform"}
+    "label" says what the quoted passage describes: the customer's systems, \
+or the vendor's own platform.
+
+Rules for "quote". A program searches the named document for every quote. A \
+quote it cannot find is shown to the reviewer as unverified and counts as no \
+citation at all, so follow these exactly:
+  • Copy the passage character for character from the document. Do not \
+paraphrase it, correct it, summarise it or re-order it.
+  • Put nothing of your own inside a quote: no note, no label, no control or \
+objective identifier, and no brackets or parentheses that the document does \
+not have at that point. In particular, never mark which objective a passage \
+belongs to by writing something like [AC.L2-3.1.8[a]] inside the quote. If \
+those characters are not in the document at that place, they must not be in \
+the quote. Say which objective a passage supports in "reasoning" instead.
+  • To leave out the middle of a passage, write ... in its place and nothing \
+else. The text on each side of the ... must be at least 20 characters, and the \
+two sides must be close together in the document (the same paragraph or table \
+row).
+  • Never join passages from different places into one quote. Give each its \
+own citation.
+  • A quote is at least 20 characters and at most a few sentences.
+  • Never invent a quote. If no passage in the documents supports an entry, \
+return "citations": [] for it. The reviewer is then told no source was found, \
+which is the right outcome.
+
 Return ONLY a JSON object — no markdown fences, no prose, just JSON:
 
 {
@@ -121,6 +183,14 @@ Return ONLY a JSON object — no markdown fences, no prose, just JSON:
       "control": "AC.L2-3.1.1",
       "objectives": ["a", "b"],
       "classification": "shared",
+      "coverage_basis": "customer_system",
+      "reasoning": "The agent enforces this on enrolled endpoints; the \
+customer assigns the roles.",
+      "citations": [
+        {"source": "Vendor-CRM.pdf",
+         "quote": "a passage copied character for character from that document",
+         "label": "customer_systems"}
+      ],
       "provider_contribution": "What the product provides for this control.",
       "customer_action": "What the customer must do.",
       "evidence": [
@@ -133,6 +203,14 @@ Return ONLY a JSON object — no markdown fences, no prose, just JSON:
       "control": ["IA.L2-3.5.1", "IA.L2-3.5.2"],
       "objectives": [],
       "classification": "customer_owns",
+      "coverage_basis": null,
+      "reasoning": "The document assigns identification and authentication \
+to the customer's identity provider.",
+      "citations": [
+        {"source": "Vendor-CRM.pdf",
+         "quote": "another passage copied character for character",
+         "label": "customer_systems"}
+      ],
       "evidence": [],
       "note": "Reason the product disclaims these controls."
     }
@@ -366,22 +444,57 @@ def _parse_control(raw: dict[str, Any]) -> ControlEntry:
     return _apply_evidence_minimization(entry)
 
 
+def _parse_recommendation(raw: dict[str, Any]) -> RawRecommendation:
+    """The recommendation fields of one entry, as the model returned them.
+    Lenient where `_parse_control` is strict: a malformed citation is
+    dropped and a coverage basis that is not one of the two values is None,
+    because a bad recommendation is a row with less to go on, not a failed
+    generate. Nothing here is checked against a document yet."""
+    basis = raw.get("coverage_basis")
+    if basis not in _COVERAGE_BASES or raw.get("classification") == "customer_owns":
+        basis = None
+    reasoning = raw.get("reasoning")
+    citations = []
+    listed = raw.get("citations")
+    for c in listed if isinstance(listed, list) else []:
+        if not isinstance(c, dict):
+            continue
+        source, quote, label = c.get("source"), c.get("quote"), c.get("label")
+        if not isinstance(source, str) or not isinstance(quote, str):
+            continue
+        citations.append(Citation(source, quote, label if isinstance(label, str) else None))
+    return RawRecommendation(
+        coverage_basis=basis,
+        reasoning=reasoning.strip() if isinstance(reasoning, str) and reasoning.strip() else None,
+        citations=tuple(citations[:_MAX_CITATIONS_PER_ENTRY]),
+    )
+
+
+@dataclass(frozen=True)
+class DocumentIngest:
+    """What one document call returned. `recommendations[i]` belongs to
+    `entry.controls[i]`. `sources` is each document's name and extracted
+    text, the text a citation naming it is checked against."""
+
+    entry: BaselineEntry
+    recommendations: tuple[RawRecommendation, ...]
+    sources: tuple[tuple[str, str], ...]
+
+
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 
 
-def read_documents(*paths: str | Path) -> tuple[str, list[str]]:
-    """Extract every document's text, refusing one that yields almost
-    nothing, and the combined text if it is over the limit. Returns the
-    combined text and the file names. Free (no model call), so the generate
-    route runs it before queueing a job (generate_jobs.py): a document that
-    cannot be read is refused at once, not as a job that fails later."""
-    doc_texts: list[str] = []
-    source_docs: list[str] = []
+def read_document_texts(*paths: str | Path) -> list[tuple[str, str]]:
+    """Each document's name and extracted text, refusing one that yields
+    almost nothing, and all of them if together they are over the limit.
+    Free (no model call), so the generate route runs it before queueing a
+    job (generate_jobs.py): a document that cannot be read is refused at
+    once, not as a job that fails later."""
+    texts: list[tuple[str, str]] = []
     for path in paths:
         p = Path(path)
-        source_docs.append(p.name)
         text = extract_text(p)
         stripped_len = len(text.strip())
         if stripped_len < _MIN_EXTRACTED_TEXT_CHARS:
@@ -399,17 +512,27 @@ def read_documents(*paths: str | Path) -> tuple[str, list[str]]:
                 "the file is otherwise empty. Upload a text-based export "
                 "of this document, or enter its coverage by hand."
             )
-        doc_texts.append(f"=== Source: {p.name} ===\n{text}")
+        texts.append((p.name, text))
 
-    combined = "\n\n".join(doc_texts)
-    if len(combined) > _MAX_INPUT_CHARS:
+    combined_len = len(_combine(texts))
+    if combined_len > _MAX_INPUT_CHARS:
         raise DocumentIngestError(
-            f"Combined document text ({len(combined):,} characters) exceeds the "
+            f"Combined document text ({combined_len:,} characters) exceeds the "
             f"{_MAX_INPUT_CHARS:,}-character ingestion limit. Split the upload "
             "into smaller documents or trim to the sections that describe "
             "control coverage."
         )
-    return combined, source_docs
+    return texts
+
+
+def _combine(texts: list[tuple[str, str]]) -> str:
+    return "\n\n".join(f"=== Source: {name} ===\n{text}" for name, text in texts)
+
+
+def read_documents(*paths: str | Path) -> tuple[str, list[str]]:
+    """The combined text as the model is given it, and the file names."""
+    texts = read_document_texts(*paths)
+    return _combine(texts), [name for name, _text in texts]
 
 
 def _timeout_kw(timeout: float | None) -> dict[str, float]:
@@ -427,6 +550,28 @@ def ingest_document(
     framework: str = "NIST 800-171 Rev 2 / CMMC L2",
     timeout: float | None = None,
 ) -> BaselineEntry:
+    """The candidate entry alone (`ingest_document_with_recommendations`
+    makes the call; this drops what it returned beside the entry)."""
+    return ingest_document_with_recommendations(
+        *paths,
+        product_key=product_key,
+        ai_provider=ai_provider,
+        category=category,
+        asset_type=asset_type,
+        framework=framework,
+        timeout=timeout,
+    ).entry
+
+
+def ingest_document_with_recommendations(
+    *paths: str | Path,
+    product_key: str,
+    ai_provider: AIProvider,
+    category: str = "ESP",
+    asset_type: str = "SPA",
+    framework: str = "NIST 800-171 Rev 2 / CMMC L2",
+    timeout: float | None = None,
+) -> DocumentIngest:
     """Extract candidate baseline entries from one or more vendor documents.
 
     Pass two documents when both a CRM and an MSP baseline are available.
@@ -444,9 +589,12 @@ def ingest_document(
         framework:    Framework version string.
 
     Returns:
-        A candidate BaselineEntry with summary computed. Nothing is persisted.
+        The candidate BaselineEntry with summary computed, each entry's
+        recommendation as the model returned it, and each document's text.
+        Nothing is persisted.
     """
-    combined, source_docs = read_documents(*paths)
+    texts = read_document_texts(*paths)
+    combined, source_docs = _combine(texts), [name for name, _text in texts]
 
     if len(paths) > 1:
         user_msg = (
@@ -485,7 +633,9 @@ def ingest_document(
             assumed_config=list(p_data.get("assumed_config", [])),
             source_docs=source_docs,
         )
-        controls = [_parse_control(c) for c in data.get("controls", [])]
+        raw_controls = list(data.get("controls", []))
+        controls = [_parse_control(c) for c in raw_controls]
+        recommendations = tuple(_parse_recommendation(c) for c in raw_controls)
     except (KeyError, TypeError, ValueError) as exc:
         raise DocumentIngestError(
             f"AI provider's JSON did not match the expected shape: {exc}"
@@ -493,4 +643,4 @@ def ingest_document(
 
     entry = BaselineEntry(product=product, controls=controls)
     entry.summary = entry.compute_summary()
-    return entry
+    return DocumentIngest(entry=entry, recommendations=recommendations, sources=tuple(texts))

@@ -56,28 +56,67 @@ def _connection_error(cls=anthropic.APIConnectionError, **kwargs) -> Exception:
     return cls(request=request, **kwargs)
 
 
+class _FakeStream:
+    """What `client.messages.stream(...)` returns: a context manager whose
+    `text_stream` yields the text in pieces and whose final message carries
+    the stop reason. `outcome` is the text, or an exception raised on
+    entry, as the SDK raises a refused request. `fail_after` raises
+    `midway` once that many pieces have been read."""
+
+    def __init__(self, outcome, *, stop_reason="end_turn", midway=None, fail_after=1):
+        self._outcome = outcome
+        self._stop_reason = stop_reason
+        self._midway = midway
+        self._fail_after = fail_after
+
+    def __enter__(self):
+        if isinstance(self._outcome, Exception):
+            raise self._outcome
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    @property
+    def text_stream(self):
+        text = self._outcome
+        half = max(1, len(text) // 2)
+        for n, piece in enumerate((text[:half], text[half:]), start=1):
+            yield piece
+            if self._midway is not None and n >= self._fail_after:
+                raise self._midway
+
+    def get_final_message(self):
+        block = type("Block", (), {"type": "text", "text": self._outcome})()
+        return type("Message", (), {"content": [block], "stop_reason": self._stop_reason})()
+
+
 class _FakeMessages:
-    def __init__(self, *, raises: Exception | None = None, text: str = "OK"):
+    def __init__(self, *, raises: Exception | None = None, text: str = "OK", **stream_kw):
         self._raises = raises
         self._text = text
+        self._stream_kw = stream_kw
 
-    def create(self, **kwargs):
-        if self._raises is not None:
-            raise self._raises
-        block = type("Block", (), {"text": self._text})()
-        return type("Message", (), {"content": [block]})()
+    def stream(self, **kwargs):
+        return _FakeStream(self._raises or self._text, **self._stream_kw)
 
 
 class _FakeAnthropicClient:
-    def __init__(self, *, raises: Exception | None = None, text: str = "OK", **_kwargs):
-        self.messages = _FakeMessages(raises=raises, text=text)
+    def __init__(
+        self, *, raises: Exception | None = None, text: str = "OK", stream_kw=None, **_kwargs
+    ):
+        self.messages = _FakeMessages(raises=raises, text=text, **(stream_kw or {}))
 
 
-def _patch_anthropic(monkeypatch, *, raises: Exception | None = None, text: str = "OK"):
+def _patch_anthropic(
+    monkeypatch, *, raises: Exception | None = None, text: str = "OK", **stream_kw
+):
     monkeypatch.setattr(
         anthropic,
         "Anthropic",
-        lambda **kwargs: _FakeAnthropicClient(raises=raises, text=text, **kwargs),
+        lambda **kwargs: _FakeAnthropicClient(
+            raises=raises, text=text, stream_kw=stream_kw, **kwargs
+        ),
     )
 
 
@@ -213,13 +252,12 @@ class _SequenceClient:
         outer = self
 
         class _Messages:
-            def create(self, **_kwargs):
+            def stream(self, **_kwargs):
                 outcome = outcomes[outer.calls]
                 outer.calls += 1
-                if isinstance(outcome, Exception):
-                    raise outcome
-                block = type("Block", (), {"text": outcome})()
-                return type("Message", (), {"content": [block]})()
+                if isinstance(outcome, _FakeStream):
+                    return outcome
+                return _FakeStream(outcome)
 
         self.messages = _Messages()
 
@@ -301,6 +339,64 @@ def test_a_server_error_is_not_retried(monkeypatch):
     with pytest.raises(AIConnectionError, match="500"):
         run_completion(_settings(), "system", "user", 100)
     assert holder["client"].calls == 1
+
+
+# ---------------------------------------------------------------------------
+# run_completion -- streamed: the whole-call limit, a refusal mid-stream, and
+# an answer cut off at the output limit (the comment above MAX_RETRIES)
+# ---------------------------------------------------------------------------
+
+
+def test_a_stream_that_keeps_arriving_past_the_limit_times_out(monkeypatch):
+    """The SDK's timeout bounds each read, so a stream that never stalls
+    would run for ever. The clock here is what stops it."""
+    holder, slept = _patch_sequence(monkeypatch, ["a long answer", "never"])
+    ticks = iter([0.0, 10.0, 301.0])
+    monkeypatch.setattr(ai_connector, "_clock", lambda: next(ticks))
+    with pytest.raises(AIConnectionError, match="within 300 s"):
+        run_completion(_settings(), "system", "user", 100, timeout=300)
+    assert holder["client"].calls == 1, "a timed-out call must not be retried"
+    assert slept == []
+
+
+def test_a_stream_inside_the_limit_is_returned_whole(monkeypatch):
+    _patch_sequence(monkeypatch, ["both halves"])
+    ticks = iter([0.0, 10.0, 299.0])
+    monkeypatch.setattr(ai_connector, "_clock", lambda: next(ticks))
+    assert run_completion(_settings(), "system", "user", 100, timeout=300) == "both halves"
+
+
+@pytest.mark.parametrize(
+    "cls,status",
+    [(anthropic.RateLimitError, 429), (anthropic.APIStatusError, 529)],
+)
+def test_a_refusal_after_text_has_arrived_is_not_retried(monkeypatch, cls, status):
+    """Mid-stream the call has been generating, and so billed: the one
+    retry is for a refusal before anything was generated."""
+    midway = _FakeStream("partial answer", midway=_status_error(cls, status, "busy"))
+    holder, slept = _patch_sequence(monkeypatch, [midway, "never"])
+    with pytest.raises(AIConnectionError, match=str(status)):
+        run_completion(_settings(), "system", "user", 100)
+    assert holder["client"].calls == 1
+    assert slept == []
+
+
+def test_an_answer_cut_off_at_the_output_limit_fails_saying_so(monkeypatch):
+    _patch_anthropic(monkeypatch, text='{"controls": [', stop_reason="max_tokens")
+    with pytest.raises(AIConnectionError, match="cut off at the 32,768-token output limit"):
+        run_completion(_settings(), "system", "user", 32768)
+
+
+def test_an_answer_that_ended_on_its_own_is_returned(monkeypatch):
+    _patch_anthropic(monkeypatch, text="{}", stop_reason="end_turn")
+    assert run_completion(_settings(), "system", "user", 32768) == "{}"
+
+
+def test_the_connection_test_accepts_a_cut_off_answer(monkeypatch):
+    """It asks for ten tokens and needs only an answer."""
+    _patch_anthropic(monkeypatch, text="OK, I am", stop_reason="max_tokens")
+    result = _test_connection({"provider": "anthropic"}, {"api_key": "sk-ant-test"})
+    assert result.ok, result.message
 
 
 def test_retry_after_is_honoured_within_bounds():

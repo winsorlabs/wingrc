@@ -153,10 +153,33 @@ def parse_settings(config: dict, credential: dict) -> AISettings:
 # Measured on live (claude-sonnet-4-6, docs/roadmap.md, "The with-research
 # generate timed out at 60 s on live"): the document call took 66 s, and
 # 154 s on a larger CRM; a page call 34 s; suggest-urls 11 s. So the
-# generate job sets 300 s for the document call (about twice the slowest
-# seen) and 120 s for a page (about 3.5 times). DEFAULT_TIMEOUT_SECONDS is
+# generate job set 300 s for the document call (about twice the slowest
+# seen) and 120 s for a page (about 3.5 times). The document call's is
+# 600 s since it also returns a recommendation per row (generate_jobs.py,
+# DOCUMENT_CALL_TIMEOUT, says why). DEFAULT_TIMEOUT_SECONDS is
 # for every other caller, all of them short calls behind a request.
 # tests/test_ai_connector.py holds the retry count and both statuses.
+#
+# Every call is streamed (2026-12-29), and the text is collected here: the
+# caller still gets one string. Tool Import T.2 adds a recommendation to
+# each row of the document call, which on a real CRM took 13,785 output
+# tokens and 189 s (docs/roadmap.md, "T.2's first bench step, measured"),
+# and that measurement was made on a streamed call. A response that long
+# held open with nothing arriving is the case Anthropic's SDK refuses to
+# start without an explicit timeout, so the call the product makes is now
+# the one that was measured. Three things follow from streaming:
+#
+# - `timeout` is a limit on the whole call, held by a clock here and read
+#   each time text arrives. The SDK's own timeout bounds each read, and a
+#   stream that keeps arriving would never trip it. A stream that stalls
+#   is still the SDK's to stop, after `timeout` more, so a call can run
+#   for up to about twice `timeout` before it fails.
+# - A refusal is retried only when no text has arrived. Mid-stream, the
+#   call has been generating, and so billed.
+# - A response cut off at `max_tokens` fails, saying so. Until now it was
+#   returned as text, and the caller found out when the JSON did not
+#   parse. `allow_truncated` is for the connection test, which asks for
+#   ten tokens and needs no more than an answer.
 MAX_RETRIES = 1
 RETRY_STATUSES = frozenset({429, 529})
 _RETRY_WAIT_DEFAULT_SECONDS = 20.0
@@ -179,6 +202,16 @@ def _sleep(seconds: float) -> None:  # a seam for tests
     time.sleep(seconds)
 
 
+class _Deadline(Exception):
+    """The whole call ran past its limit (the SDK bounds only each read)."""
+
+
+def _clock() -> float:  # a seam for tests
+    import time
+
+    return time.monotonic()
+
+
 def run_completion(
     settings: AISettings,
     system: str,
@@ -186,12 +219,15 @@ def run_completion(
     max_tokens: int,
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    allow_truncated: bool = False,
 ) -> str:
     """The one place that actually calls the Anthropic SDK -- see this
     module's own docstring for why both test_connection and the real
     ingestion path (ai/anthropic_.py) go through here rather than each
     having their own copy. The retry count and timeout are this module's
     MAX_RETRIES and the caller's `timeout`, never the SDK's defaults.
+    The call is streamed and its text collected; the comment above
+    MAX_RETRIES says what that changes.
     """
     try:
         import anthropic as _anthropic
@@ -203,23 +239,44 @@ def run_completion(
     client = _anthropic.Anthropic(api_key=settings.api_key, max_retries=0, timeout=timeout)
     retries = 0
     while True:
+        received = False
+        deadline = _clock() + timeout
         try:
-            msg = client.messages.create(
+            with client.messages.stream(
                 model=settings.model,
                 max_tokens=max_tokens,
                 system=system,
                 messages=[{"role": "user", "content": user}],
-            )
+            ) as stream:
+                for _text in stream.text_stream:
+                    received = True
+                    if _clock() > deadline:
+                        raise _Deadline()
+                msg = stream.get_final_message()
             break
+        except _Deadline:
+            raise AIConnectionError(_timed_out(timeout)) from None
         except _anthropic.APIStatusError as e:
-            if e.status_code in RETRY_STATUSES and retries < MAX_RETRIES:
+            if e.status_code in RETRY_STATUSES and retries < MAX_RETRIES and not received:
                 retries += 1
                 _sleep(_retry_wait(e))
                 continue
             raise _categorize(_anthropic, settings, e, timeout) from e
         except _anthropic.APIConnectionError as e:
             raise _categorize(_anthropic, settings, e, timeout) from e
-    return msg.content[0].text
+    if msg.stop_reason == "max_tokens" and not allow_truncated:
+        raise AIConnectionError(
+            f"The model's answer was cut off at the {max_tokens:,}-token output limit, so "
+            "it is incomplete and was not used. The documents may be too large for one call."
+        )
+    return "".join(b.text for b in msg.content if getattr(b, "type", "text") == "text")
+
+
+def _timed_out(timeout: float) -> str:
+    return (
+        f"Timed out: the call to Anthropic did not finish within {timeout:.0f} s, "
+        "and a timed-out call is not retried."
+    )
 
 
 def _categorize(
@@ -245,10 +302,7 @@ def _categorize(
             "isn't available to this account."
         )
     if isinstance(e, _anthropic.APITimeoutError):
-        return AIConnectionError(
-            f"Timed out: the call to Anthropic did not finish within {timeout:.0f} s, "
-            "and a timed-out call is not retried."
-        )
+        return AIConnectionError(_timed_out(timeout))
     if isinstance(e, _anthropic.APIStatusError):
         # Catch-all for any other 4xx/5xx this module doesn't name
         # individually (e.g. BadRequestError, OverloadedError) -- still a
@@ -279,6 +333,7 @@ def _test_connection(
             "You are a connectivity test.",
             "Reply with exactly the word OK.",
             _TEST_MAX_TOKENS,
+            allow_truncated=True,
         )
     except AIConnectionError as e:
         return ConnectorTestResult(ok=False, message=str(e))

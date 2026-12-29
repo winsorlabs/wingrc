@@ -4,10 +4,10 @@ enumerated reasons hold a row's classification back from bulk accept
 (docs/PLAN-tool-import.md, sections 5.3 and 5.4).
 
 Pure functions over plain values: no database, no model, no clock. The
-route that will call them, the `baseline_recommendation` record and the
-model's prompt are later work. Generating with recommendations waits for
-the generate to become a background job (docs/roadmap.md, "The
-with-research generate timed out at 60 s on live").
+model's part is fields on the document call (importers/document.py, whose
+prompt says what a quote must be), and `recommendations.py` calls these
+from the worker's generate and keeps the result as the
+`baseline_recommendation` record.
 
 **A citation is verified only when the code finds its quote in the text
 of the source it names.** The model's say-so is never enough. A quote
@@ -167,6 +167,16 @@ class Citation:
     source_id: str
     quote: str
     label: str | None = None
+
+
+@dataclass(frozen=True)
+class RawRecommendation:
+    """One entry's recommendation as the model returned it, before any
+    check: a claim. The recommended classification is the entry's own."""
+
+    coverage_basis: str | None
+    reasoning: str | None
+    citations: tuple[Citation, ...]
 
 
 @dataclass(frozen=True)

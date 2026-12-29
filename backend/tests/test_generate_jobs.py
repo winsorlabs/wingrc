@@ -60,7 +60,7 @@ def test_the_lifetimes_and_timeouts_are_written_out():
     assert generate_jobs.QUEUE_LIMIT == timedelta(hours=1)
     assert generate_jobs.FAILED_KEEP == timedelta(days=3)
     assert generate_jobs.RESULT_KEEP == timedelta(days=7)
-    assert generate_jobs.DOCUMENT_CALL_TIMEOUT == 300
+    assert generate_jobs.DOCUMENT_CALL_TIMEOUT == 600
     assert generate_jobs.PAGE_CALL_TIMEOUT == 120
 
 

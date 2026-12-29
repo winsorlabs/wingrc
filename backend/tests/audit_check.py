@@ -93,6 +93,13 @@ RULES: list[Rule] = [
        reason="the bundle export computes an artifact's hash and caches it; the bytes are "
               "unchanged"),
     # -- derived: accounted for by the parent's audit row -----------------
+    _r("baseline_recommendation", "DELETE", {"baseline_generate_job"},
+       reason="a generate's recommendation goes with its result when the generate is discarded "
+              "or replaced by a newer one (recommendations.py, 'How long a record lives')"),
+    _r("baseline_recommendation", "UPDATE", {"baseline_generate_job"},
+       columns={"applied_at", "product_id"},
+       reason="applying a generate marks its recommendation applied and names the product; the "
+              "baseline_generate.applied row records the apply"),
     _r("sprs_snapshot", "INSERT", {"control_state", "org_product", "assessment"},
        reason="recompute_sprs records the score after a change to the states it is computed from"),
     _r("assessment", "UPDATE", {"control_state", "org_product"}, columns={"sprs_score"},
