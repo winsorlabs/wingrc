@@ -37,10 +37,45 @@ absent passage present:
 - Each fragment's leading and trailing punctuation is dropped, so a
   quote ending in `.` matches a sentence that continues with `,`.
 
-**Not normalised, so these come back unverified:** a word hyphenated
-across a PDF line break (`encryp- tion`), and a quote the model
-paraphrased. Joining hyphenated breaks would also join real compounds,
-and a paraphrase is not a quote.
+**The principle that decides what may be normalised:**
+
+    Normalise what the document's extraction did to the text. Never
+    normalise what the model added to it.
+
+A line-break hyphen is an extraction artifact: the document says
+`agent-equipped`, its PDF text says `agent- equipped`, and a matcher
+that misses it is failing to see what is there. A note the model wrote
+inside a quote (`... this objective. [AC.L2-3.1.8[a]] CUSTOMER is ...`)
+is content the model added. Allowing it as a gap would let a quote carry
+`[KASEYA fully satisfies this]` in its middle and still verify, which is
+the failure this check exists to prevent. So such a quote is `not_found`,
+its row is held back (H2 when it has no other verified citation), and
+that is the right outcome. The prompt asks for quotes with nothing
+added; the check fails the ones that slip through. Test:
+`test_a_note_the_model_added_inside_a_quote_is_never_treated_as_a_gap`.
+
+**A second pass for line-break hyphens, recorded as such** (2026-12-29).
+A quote is compared strictly first, as above. Only when that fails is it
+compared again with every hyphen, and any whitespace after it, dropped
+from both sides. That finds `agent- equipped` for `agent-equipped` and
+`encryp- tion` for `encryption`. Its cost is that two passages differing
+only by a hyphen (`re-sign`, `resign`) compare equal. That is accepted,
+and it is why **the looser result is never indistinguishable from the
+strict one**: a verified citation says which pass found it
+(`matched_by`, `STRICT` or `HYPHENS_DROPPED`). The second pass changes
+hyphens and the whitespace after them and nothing else, so it cannot
+find a passage whose letters, digits or other punctuation differ. Tests:
+`test_the_strict_pass_is_tried_first_and_the_pass_is_recorded`,
+`test_the_second_pass_finds_only_what_differs_by_a_hyphen`.
+
+It was added after a measurement, not a test: on a real CRM (Datto RMM)
+the check reported 24 of 64 citations unverified on one run and 6 of 76
+on the next, and every one of those 30 quotes was in the document
+(docs/roadmap.md, the Tool Import entry). It was noticed because the
+number looked wrong beside another document's.
+
+**Not normalised, so it comes back unverified:** a quote the model
+paraphrased. A paraphrase is not a quote.
 
 **An ellipsis in a quote** (`...`, or the one-glyph form) splits it into
 fragments. Each must be found, in order, no more than
@@ -79,6 +114,11 @@ MIN_FRAGMENT_CHARS = 20
 MAX_ELISION_GAP = 300
 
 SOURCE_LABELS = ("customer_systems", "vendor_platform")
+
+# Which comparison verified a citation (module docstring). The second is
+# looser, and a record must never show it as the first.
+STRICT = "strict"
+HYPHENS_DROPPED = "hyphens_dropped"
 
 # Outcomes of checking one citation. Only "verified" counts as a source.
 VERIFIED = "verified"
@@ -138,6 +178,8 @@ class CheckedCitation:
     # docstring.
     claimed_label: str | None
     from_vendor_documentation: bool
+    # STRICT or HYPHENS_DROPPED when verified, None otherwise.
+    matched_by: str | None = None
 
     @property
     def verified(self) -> bool:
@@ -169,6 +211,14 @@ def _fragments(quote: str) -> list[str]:
     return [p for p in parts if p]
 
 
+_HYPHEN_AND_GAP = re.compile(r"-\s*")
+
+
+def _drop_hyphens(normalised: str) -> str:
+    """The second pass's form: every hyphen, and whitespace after it, gone."""
+    return re.sub(r"\s+", " ", _HYPHEN_AND_GAP.sub("", normalised)).strip()
+
+
 def _found_in_order(fragments: Sequence[str], text: str, start: int, first: bool) -> bool:
     if not fragments:
         return True
@@ -190,11 +240,13 @@ def verify_citations(
     that source only: a quote found in a different source than the one
     cited is not verified."""
     normalised = {sid: normalise(s.text) for sid, s in sources.items()}
+    hyphenless: dict[str, str] = {}
     out = []
     for c in citations:
         label = c.label if c.label in SOURCE_LABELS else None
         source = sources.get(c.source_id)
         fragments = _fragments(c.quote)
+        matched_by = None
         if source is None:
             outcome = UNKNOWN_SOURCE
         elif not fragments:
@@ -202,9 +254,15 @@ def verify_citations(
         elif any(len(f) < MIN_FRAGMENT_CHARS for f in fragments):
             outcome = TOO_SHORT
         elif _found_in_order(fragments, normalised[c.source_id], 0, True):
-            outcome = VERIFIED
+            outcome, matched_by = VERIFIED, STRICT
         else:
-            outcome = NOT_FOUND
+            if c.source_id not in hyphenless:
+                hyphenless[c.source_id] = _drop_hyphens(normalised[c.source_id])
+            loose = [f for f in (_drop_hyphens(f) for f in fragments) if f]
+            if loose and _found_in_order(loose, hyphenless[c.source_id], 0, True):
+                outcome, matched_by = VERIFIED, HYPHENS_DROPPED
+            else:
+                outcome = NOT_FOUND
         out.append(
             CheckedCitation(
                 source_id=c.source_id,
@@ -212,6 +270,7 @@ def verify_citations(
                 outcome=outcome,
                 claimed_label=label,
                 from_vendor_documentation=bool(source and source.vendor_documentation),
+                matched_by=matched_by,
             )
         )
     return tuple(out)

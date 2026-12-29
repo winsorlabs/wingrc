@@ -20518,14 +20518,65 @@ document.**
   rejoined, or both. All 24 and all 6 were then found. Offline, in a
   container from live's image with no network; the test's matcher is
   analysis only, not the product's.
-- **What it means for T.2, undecided:**
-  - the prompt says a quote is copied characters only, with nothing
-    added inside it, and names the bracketed-id case;
-  - the matcher's treatment of a hyphen followed by a line break is a
-    decision, because the module's rule is that nothing normalised may
-    make an absent passage present;
-  - with both, Datto RMM's two runs would have verified 64 of 64 and 76
-    of 76. That is this document, not a forecast.
+- **What it means for T.2** was decided the same day and is the next
+  block: the hyphen is the matcher's to see through, in a recorded
+  second pass, and the bracketed note is the prompt's alone.
+
+**The finding, stated as one (Jarrod, 2026-12-29): the check would have reported 62% of a real CRM's citations unverified, with every one of them false, on the single mechanism T.2's credibility rests on.** Across the four recommendation runs it called 33 quotes unverified (1 and 2 on RocketCyber, 24 and 6 on Datto RMM), and all 33 are in their documents. **It was found because a number looked wrong beside another document's, not because anything tested it.** The checker's tests passed throughout: they held a line-break hyphen to be unverified, as designed, and nothing asked how often a real PDF does that.
+
+**What changed (branch `t2-citation-hyphens`, built and bench-verified 2026-12-29).**
+- **The principle, now in `recommendation_check`'s docstring:**
+  *Normalise what the document's extraction did to the text. Never
+  normalise what the model added to it.* It is what separates the two
+  causes.
+- **A line-break hyphen is an extraction artifact, so the matcher sees
+  through it, in a second pass that is recorded.** A quote is compared
+  strictly first. Only on failure is it compared again with every
+  hyphen, and whitespace after it, dropped from both sides. A verified
+  citation says which pass found it (`matched_by`: `strict` or
+  `hyphens_dropped`). The accepted cost is that passages differing only
+  by a hyphen compare equal, and that is why the looser result is never
+  indistinguishable from the strict one in the record: this is the
+  check an assessor's trust eventually rests on.
+- **A note the model wrote inside a quote is content it added, so the
+  matcher is not taught to skip it.** Allowing it as a gap would let a
+  quote carry `[KASEYA fully satisfies this]` in its middle and still
+  verify, the failure the check exists to prevent. The fix is the
+  prompt only. It will not be perfect, since one run did it twenty times
+  and the next not at all. The check fails the ones that slip through,
+  and a held-back row is the right outcome there.
+
+**Bench (wl-util-1, `wingrc_verify_ch`, at `f8cc2be`).**
+- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2445
+  passed, 103 skipped. ruff clean.
+- **Mutations, made inside the container and restored, each caught:**
+  1. no second pass: the strict-first test and the hyphen-only test
+     fail;
+  2. the looser pass recorded as `strict`: the same two fail;
+  3. a bracketed or parenthesised note treated as a gap: all four cases
+     of the model's-note test fail;
+  4. the second pass also dropping word endings: the hyphen-only test
+     fails.
+- **The six saved responses replayed through the new check,** with no
+  model call, against both CRMs read again from live's store (hashes
+  matched):
+
+  | Run | Strict | Hyphens dropped | Not found |
+  |---|---|---|---|
+  | RocketCyber 1 | 71 | 1 | 0 |
+  | RocketCyber 2 | 78 | 2 | 0 |
+  | Datto RMM 1 | 40 | 4 | 20 |
+  | Datto RMM 2 | 70 | 6 | 0 |
+
+  The 20 still not found are the 20 quotes carrying a note the model
+  added. That agrees with the hand reading above, count for count.
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched.
+- **No walk:** nothing calls this check from a screen yet.
+
+**Still open for T.2:** the prompt's sentence that a quote is copied
+characters with nothing added inside it, naming the bracketed-objective
+case; and how the screen shows a citation verified by the second pass.
 
 **Run-to-run disagreement on one CRM: evidence, not a caveat.** The same
 RocketCyber document, the same prompt, two runs:
@@ -20596,8 +20647,8 @@ not depend on how the generate runs, so they came first. Both are in
   An ellipsis splits a quote into fragments. They must be found in
   order, at most 300 characters apart, each at least 20 characters.
   Nothing normalised can make an absent passage present. A word
-  hyphenated across a PDF line break is not rejoined, and comes back
-  unverified.
+  hyphenated across a PDF line break was not rejoined, and came back
+  unverified, until 2026-12-29 ("The finding, stated as one", above).
 
   **The fabricated-quote test** cites the CRM with a sentence it does
   not contain. The citation comes back `not_found`, and the row lands
