@@ -645,6 +645,12 @@ nearly every row is invalid.
       one CRM disagreed on coverage basis for two controls with every
       citation verified, which is observed support for never
       bulk-accepting a coverage basis.
+    - **The citation check was wrong on real PDFs, and is changed
+      (2026-12-29).** It called 33 quotes unverified across four runs
+      and all 33 were in their documents. A line-break hyphen is now
+      seen through in a second pass recorded on the citation; a note
+      the model adds inside a quote is never a gap, and is the
+      prompt's to prevent (`recommendation_check`'s docstring).
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
   - **`provider_satisfies` is never bulk-acceptable (Jarrod,
     2026-12-29).** Two runs of one CRM gave `provider_satisfies` and
