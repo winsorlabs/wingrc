@@ -194,8 +194,10 @@ def compute_sprs(
 # same membership. Neither source says so in those words; it is read from
 # p. 10's "MET or NOT APPLICABLE" for each objective.
 #
-# inherited's place here has not been checked against the authority
-# (docs/roadmap.md, "What inherited means for the score is unchecked").
+# inherited's place here was checked on 2026-12-29: the Assessment Guide
+# (v2.13, page 11) scores a requirement an outside provider performs MET
+# when adequate evidence is provided (docs/roadmap.md, "What inherited
+# means for the score is unchecked").
 #
 # Held by tests/test_assessment_engine.py's
 # test_sprs_satisfying_statuses_are_met_inherited_and_not_applicable. The

@@ -15,11 +15,10 @@ export const CLASSIFICATION_LABELS: Record<string, string> = {
 // coverage_basis is moot for customer_owns (see baseline.py:ControlEntry's
 // own docstring) -- ToolImportWizard.tsx disables this dropdown for those
 // rows rather than offering a meaningless choice.
-export const COVERAGE_BASES = ["customer_system", "platform_only", "assists"] as const;
+export const COVERAGE_BASES = ["customer_system", "platform_only"] as const;
 export const COVERAGE_BASIS_LABELS: Record<string, string> = {
   customer_system: "Customer system",
   platform_only: "Platform only",
-  assists: "Assists",
 };
 
 export const EVIDENCE_TYPES = ["screenshot", "export", "document", "link", "policy"] as const;

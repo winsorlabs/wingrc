@@ -8627,6 +8627,78 @@ Then #159's walk can run.
   generate was open (`generate-jobs-open` printed nothing). The gate
   accepted on try 2, at 5 s.
 
+### What inherited means for the score is unchecked -- recorded 2026-11-10; read against the authority 2026-12-29
+
+**Read against the authority on 2026-12-29: scoring `inherited` as satisfying is right, and the score does not move.** What is left is not a scoring question, and it is folded into "The rule that nothing is met without evidence has no code behind it" (Jarrod, 2026-12-29). What follows the rule is the entry as it stood.
+
+**The sources,** read from the documents and not recalled:
+- 32 CFR 170.24, 170.16, 170.19 and 170.4, read at Cornell LII (eCFR
+  redirected an automated fetch);
+- the CMMC Assessment Guide Level 2, v2.13, September 2024
+  (`docs/reference/AssessmentGuideL2v2.pdf`, committed the same day).
+
+**What they say.**
+- **There is no "inherited" finding.** 170.24(b) has three: MET, NOT MET
+  and NOT APPLICABLE. The word "inherit" appears nowhere in those four
+  sections or in the guide's 276 pages (a text search of the PDF).
+- **A requirement an outside party performs is scored MET, on evidence.**
+  The guide, page 11: "Satisfaction of security requirements may be
+  accomplished by other parts of the enterprise or an External Service
+  Provider (ESP), as defined in 32 CFR § 170.4. A security requirement is
+  considered MET if adequate evidence is provided that the enterprise or
+  External Service Provider (ESP), implements the requirement
+  objectives." It names cloud service providers, managed service
+  providers and managed security service providers.
+- **What must be documented.** The provider's use, its relationship to
+  the organisation and the services provided are documented in the SSP,
+  and its responsibility matrix is documented or referred to there
+  (170.16(c)(2)(iii) and (c)(3)). Its services are assessed inside the
+  organisation's own assessment (170.19(c)(2)).
+
+**What that means here.**
+- **`inherited` stays in `SATISFYING_STATUSES`.** The authority scores it
+  MET, so no stored score changes and `sprs-rescore` has nothing to do.
+- **The gap is the condition, not the score.** MET is "if adequate
+  evidence is provided". WinGRC lets anyone choose Inherited from the
+  status menu, and nothing asks for evidence, a provider or a
+  responsibility matrix. That is "met without evidence" on a second
+  status.
+- **The provider's name is a requirement, not a nicety.** 170.16(c)
+  wants the provider's use and services in the SSP, so the bundle needs
+  the name whatever the status screen does. Nothing stores it today.
+- **The code's own definition is narrower than the authority's.**
+  `assessment.py` says "satisfied by external authorized system (CSP /
+  FedRAMP ATO)". The guide covers any ESP and other parts of the
+  enterprise.
+- **"Inherited" on a bundle page is WinGRC's label.** An assessor
+  records MET. The label is harmless only beside the provider's name.
+
+**A correction, recorded because it is the reason the PDF is now in the
+repository.** Before the guide was read, the session reported that it
+had a section on inherited objectives. That was recalled from an older
+revision. v2.13 has no such section. The claim was withdrawn the same
+day, when the file was read.
+
+---
+
+**`inherited` is in `SATISFYING_STATUSES` and does not deduct, and its
+regulatory basis has never been checked.** It is the same class of
+defect as N/A: a status whose scoring was decided without reading the
+authority. Being long-standing is no evidence it is right; that was true
+of N/A as well.
+
+**What the regulation does recognise, unread against WinGRC's meaning:**
+170.24(b)(1)(i), "Enduring exceptions when described, along with any
+mitigations, in the system security plan shall be assessed as MET." The
+CMMC documents also treat requirements met by an External Service
+Provider. Whether WinGRC's `inherited` means either of these, something
+narrower, or something the regulation does not score as met, is open.
+
+**Not scoped here,** and not to be assumed fine. When it is taken up, it
+is checked against 32 CFR 170 and the Assessment Guide before any code
+moves. If the score changes, `wingrc sprs-rescore` is the path for
+stored scores.
+
 ### Generating a baseline froze every request -- measured 2026-11-18, fixed 2026-11-19
 
 **The first defect found that degrades the product for everyone at once**
@@ -19784,6 +19856,81 @@ is doing it. It points the same way as the clone-outside-`C:\dev` test
 above, and gives that clone one more thing to watch for: a lock left
 behind with no git process running.
 
+### wl-util-1 keeps going down without a clean shutdown -- recorded 2026-12-29; the cause is Jarrod's to chase
+
+**Recorded 2026-12-29 (Jarrod).** Three boots in December had no clean
+shutdown before them, after one in November that was put down to a power
+cut. The record should hold the pattern, not the one missed snapshot.
+**Open:** the cause. It is Jarrod's to find, on the hypervisor and the
+power, which the `claude` account cannot see. Nothing is built here.
+
+**Read from what survives, 2026-12-29.** The `claude` account cannot read
+the system journal, so each event is read from three places:
+- Postgres's own log, which says at every start whether it was shut down
+  or "was interrupted; last known up at" a time;
+- `last -x`, a boot with no shutdown record before it;
+- the gap in `job_run`, where the worker writes a row at least hourly.
+
+**Postgres's log holds nine unclean starts since its container was made
+on 2026-09-22, and six since 2026-11-06.** Jarrod counted four in two
+months. The log has two more in November that nobody recorded.
+
+| Back up (UTC) | Last sign of life | Down for | What it cost |
+|---|---|---|---|
+| 2026-09-27 17:16 | checkpoint 09-26 07:22 | up to 34 h | before snapshots existed |
+| 2026-09-28 20:12 | checkpoint 19:21 | under 1 h | the same |
+| 2026-10-05 15:20 | checkpoint 10-02 20:29 | up to 67 h | the same |
+| 2026-11-06 13:27 | checkpoint 08:57 | up to 4.5 h | not recorded at the time |
+| 2026-11-09 20:01 | backend log, 11-07 02:15 | 66 h | three nightly snapshots; recorded in item S's entry, and put down to a power cut at Jarrod's home |
+| 2026-11-11 14:45 | checkpoint 14:07 | under 40 min | not recorded at the time |
+| 2026-12-09 20:52 | memory sampler, 12-08 01:14 | 43.6 h | the 12-08 and 12-09 snapshots; the memory sampler started for #159's walk, cut off mid-run; the 12-08 daily jobs |
+| 2026-12-16 01:19 | checkpoint 00:49 | under 30 min | nothing was due |
+| 2026-12-17 18:55 | `job_run`, 00:52 | 18 h | the 12-17 snapshot, so the 14 kept run 12-15, 12-16, then 12-18 on |
+
+The clean stops in the same log are the ones somebody made: 2026-10-14,
+and two on 2026-12-07 (the Docker upgrade and the kernel reboot).
+
+**What each one costs, whatever the cause.**
+- **Postgres goes down without flushing.** It recovers from its log at
+  the next start. Each December recovery replayed almost nothing (the
+  redo ranges are 21 KB, 208 bytes and 208 bytes), because the database
+  was idle each time. That is luck about when, not a property of the
+  failure.
+- **A generate in progress is killed.** Since #159 the worker runs it,
+  and a killed worker leaves the job for the next start to record as
+  failed (`generate_jobs.reconcile_orphans`). None was running: live's
+  `baseline_generate_job` table is empty.
+- **Whatever cron was due is skipped, and nothing runs it late.** The
+  nightly snapshot is the one that matters. The host was down at 03:17
+  UTC on three December nights (12-08, 12-09, 12-17) and three in
+  November. The staleness alarm fires past 50 hours, to msp_admin. If it
+  showed in December, nobody was signed in to see it.
+- **No scheduled job due in the window runs until the host is back.**
+  That includes the certificate check, whose banner is the only prompt
+  to renew.
+
+**The data, checked read-only on 2026-12-29, by item S's reasoning for
+the November crash.** Data checksums are on. Every snapshot since the
+last boot ran `pg_dump`, which reads every table page into buffers that
+were empty after the restart, and `pg_stat_database.checksum_failures`
+is 0 for `wingrc`. `pg_index` holds no invalid index. As in November,
+that covers table pages, not indexes, and not rows that are logically
+wrong.
+
+**What is not known.**
+- **The cause.** November's was a power cut. Three more in nine days in
+  December, two of them about 01:00 UTC on consecutive nights
+  (12-16 00:49 to 01:19, 12-17 after 00:52), look less like chance. That
+  is an observation, not a finding.
+- **When exactly each one went down.** The backend's container log holds
+  no lines for the two later December windows, so those are bounded by
+  Postgres's last checkpoint and the last `job_run` row.
+
+**What would make the next one cost less, none of it built or proposed
+for now:** a UPS or host-side autostart is the hypervisor's; a snapshot
+run at boot when the newest is older than a day would cover the skipped
+cron. Raise it when the cause is known.
+
 ### Kiosk pages: visitor sign-in -- not built; gated on three decisions
 
 **Jarrod, 2026-10-19. Written up only; nothing here is built.** It queues
@@ -20270,6 +20417,12 @@ generate body is shown to need none (`tests/generate_job_support.py`).
   fake Messages API.
 
 ### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
+
+**`assists` and H7 are gone (2026-12-29, branch `remove-assists`).**
+Coverage basis has two values, and the held-back list is H1 to H6 and
+H8. Where this entry describes `assists`, the legend's line about it,
+or H7, it describes the product before that date ("`coverage_basis =
+assists` is credited exactly like `customer_system`").
 
 **T.2's two pure checks built (2026-12-02, branch `t2-citation-check`);
 the rest of T.2 waited for the generate as a background job, built the
@@ -20763,26 +20916,6 @@ warranted:** when a move first brings a newly covered control onto an
 objective a person judged on a real tenant. That takes a baseline
 re-import that adds a control, and a tenant pinned behind it, so it is
 rare. The summary would say when it happens.
-
-### What inherited means for the score is unchecked -- recorded 2026-11-10
-
-**`inherited` is in `SATISFYING_STATUSES` and does not deduct, and its
-regulatory basis has never been checked.** It is the same class of
-defect as N/A: a status whose scoring was decided without reading the
-authority. Being long-standing is no evidence it is right; that was true
-of N/A as well.
-
-**What the regulation does recognise, unread against WinGRC's meaning:**
-170.24(b)(1)(i), "Enduring exceptions when described, along with any
-mitigations, in the system security plan shall be assessed as MET." The
-CMMC documents also treat requirements met by an External Service
-Provider. Whether WinGRC's `inherited` means either of these, something
-narrower, or something the regulation does not score as met, is open.
-
-**Not scoped here,** and not to be assumed fine. When it is taken up, it
-is checked against 32 CFR 170 and the Assessment Guide before any code
-moves. If the score changes, `wingrc sprs-rescore` is the path for
-stored scores.
 
 ### The bench runs as the owner, so it cannot see an RLS defect -- recorded 2026-11-10
 
@@ -22024,8 +22157,9 @@ This is the third instance of one idea in this product:
 - `platform_only` versus `customer_system`: coverage of the vendor's own
   platform is not coverage of the customer's systems (CLAUDE.md's hard
   rule);
-- `assists`: partial coverage, credited like full ("`coverage_basis =
-  assists` is credited exactly like `customer_system`", below);
+- `assists`: partial coverage, credited like full, until the value was
+  removed on 2026-12-29 ("`coverage_basis = assists` is credited
+  exactly like `customer_system`", below);
 - a defined parameter, which is not a satisfied control.
 
 The list states what it evidences, in its own description: "This list
@@ -22072,7 +22206,78 @@ linked list changes no control status or score (L.4).
 - **Teardown:** the host's lists match their before-lists; live was
   untouched.
 
-### The rule that nothing is met without evidence has no code behind it
+### The rule that nothing is met without evidence has no code behind it -- found 2026-11-02; decided 2026-12-29: warn at marking, `inherited` included
+
+**Decided 2026-12-29 (Jarrod): warn at the moment of marking, for `met` and `inherited` alike. Not built; scoped below, and it comes after T.2 and T.3.**
+- **Not refuse.** That stops someone recording a true state while they
+  gather evidence, and assessment is iterative.
+- **Not restate.** That changes nothing.
+- **Why a warning.** It puts the requirement in front of the person
+  while they are making the claim. The readiness bars already show
+  Implementation, RACI and Evidence on every objective, so the gap stays
+  visible afterwards. This is wiring, not building.
+- **`inherited` is in the same decision** ("What inherited means for the
+  score is unchecked", read 2026-12-29): the authority scores it MET "if
+  adequate evidence is provided".
+- **For `inherited`, also ask who the provider is. This is not a
+  nicety:** 32 CFR 170.16(c) requires the provider's use and services in
+  the SSP, so the bundle needs that name whatever the status screen
+  does.
+- **Scoped before anything was built (Jarrod):** what the warning
+  looks like on an objective nobody will ever attach evidence to. A
+  warning that cannot be satisfied is the banner problem again.
+
+**The scope, agreed 2026-12-29 (Jarrod's four answers). Not built. It comes after T.2 and T.3.**
+
+**What the warning is.** When a person marks an objective Met or
+Inherited and it has no live evidence link, the status still saves, and
+a line appears on that row saying nothing is attached and that an
+assessor scores this on evidence. It offers Attach and Add a reference.
+It goes when the row has a live link, and it does not come back on its
+own: the readiness bar's Evidence segment carries the gap from then on.
+The text is the same on every objective whatever its responsibility,
+which follows the readiness bars' decision of 2026-11-17.
+
+1. **A reference satisfies it.** WinGRC already has the kind: a title
+   and a location, with no file, added from the objective's evidence
+   section by anyone who may edit the org, the customer's own contact
+   included. That covers the two cases that had no answer:
+   - **`customer_owns` objectives:** the customer, or the MSP on their
+     word, records where the customer holds it;
+   - **evidence held outside WinGRC:** the reference names the document
+     or the system.
+
+   **A reference is an assertion about where evidence is. It is not
+   evidence, and nothing verifies it.** WinGRC does not open the
+   location, check that anything is there, or check that it shows what
+   the title says. That is the honest cost of warning rather than
+   refusing. **"The warning cleared" must never read as "an assessor has
+   seen it":** it means a person said where to look.
+2. **A reference is allowed for an interview-only objective too.**
+   Interview is one of NIST SP 800-171A's three methods, beside examine
+   and test, so "the administrator will demonstrate this" is a complete
+   answer, not a missing one. A row that can never clear on a correct
+   state is the banner problem at row scale. (The first proposal said a
+   reference could name "the system and who will demonstrate it" in its
+   table and the opposite in the next paragraph. The table was right.)
+3. **For `inherited`, the provider's name is free text,** asked at
+   marking and not required, in one new column on the objective's
+   state. The bundle prints it beside each Inherited objective, and
+   prints that no provider was named when none was. An ESP is an
+   organisation, not a contact, so the contact model would have to bend
+   to hold one. **What would trigger structuring it:**
+   - the same provider typed across many objectives;
+   - the bundle needing more than a name. 170.16(c) wants the provider's
+     use and services documented, and a name alone does not carry that.
+4. **After T.2 and T.3.** `assists` went first because H7 depended on
+   it. This has no such coupling, and T.2 has already lost its place to
+   the timeout, the nginx defect and three weeks. T.3 follows T.2
+   directly, which keeps the wizard work together and restores the
+   order of 2026-12-03. The warning moves ahead only if a bundle is
+   going to a real assessor before they land.
+
+**What the slice does not do:** change a score, refuse a status, or
+touch `pending_evidence` and the magic loop.
 
 **Found 2026-11-02. Recorded, not scoped.** CLAUDE.md's first hard rule
 says: "Nothing is 'met' without confirmed config + attached evidence."
@@ -22165,7 +22370,117 @@ built.**
 - **When built:** each picker's empty start written out in a test, and
   Assign with no letter refused, in each.
 
-### `coverage_basis = assists` is credited exactly like `customer_system`
+### `coverage_basis = assists` is credited exactly like `customer_system` -- found 2026-11-02; `assists` removed 2026-12-29
+
+**Open (2026-12-29):** built and bench-verified on branch `remove-assists`. Not merged, not deployed, and the walk at the end of this block is not done. It moves to Done in the PR that records the walk.
+
+**Closed by a decision: `assists` is removed (Jarrod, 2026-12-03; recorded and built 2026-12-29, branch `remove-assists`).** He decided it on 2026-12-03 and it never reached this file, so on 2026-12-29 the entry below still offered two readings. What follows the rule is the entry as it stood.
+
+**Why (Jarrod).**
+- **It read as a weaker claim while asserting an identical one.**
+  Activation credited `assists` exactly like `customer_system`: the same
+  status, responsibility, evidence tasks and CRM line, in a document an
+  assessor reads.
+- **The other reading has nowhere to land.** CMMC scoring is binary per
+  objective under 32 CFR 170.24, so "partial coverage" cannot affect the
+  score however it is worded. Designing CRM and SSP language for a
+  distinction the methodology cannot honour produces a nicer record, not
+  a truer one.
+
+**Where the meaning goes.** "This tool helps but does not satisfy the
+objective" belongs in the row's Note and Provider contribution ("What
+the vendor does" on the screen), which a practitioner reads. It does not
+belong in an enum that feeds scoring. The wizard's legend now says so.
+
+**Existing rows are mapped to `customer_system`, not dropped (migration
+0081).** They were credited identically, so the mapping changes no
+score and no claim. That it changes nothing is itself the argument for
+the removal.
+- **This replaces reading 2's cost below,** which had each row decided by
+  a person and a new baseline version per product. Neither is needed
+  when nothing a row does can move. The rows are edited in place, which
+  item P's versions otherwise never are, and the migration writes an
+  `audit_log` row per baseline version it touched
+  (`baseline.coverage_basis.assists_removed`), naming the controls, so
+  what was labelled `assists` stays findable.
+- **Classification is untouched.** Reading 2 paired the move with
+  `shared`. A row keeps whatever a person gave it.
+- **On live: 0 rows.** Read 2026-12-29, as the owner, so RLS hid
+  nothing: 103 `baseline_control` rows, 32 `customer_system` and 71
+  `platform_only`. The migration prints its count, so the backend's log
+  at its start says it again.
+
+**What changed.**
+- **The database and the model** take two values
+  (`ck_baseline_control_coverage_basis`).
+- **A file that still says `assists` is refused and told what to write:**
+  use `customer_system`, and say in the note and provider contribution
+  what the tool does not do. The dry run says it on a crediting row and
+  on a `customer_owns` one; `seed-baselines` says it before the database
+  would.
+- **The wizard** offers two answers to "On whose systems?".
+- **H7 is gone** ("`assists` recommended without a verified citation"),
+  before T.2 builds on it. The held-back list is H1 to H6 and H8. H8
+  keeps its name, and the number 7 is not reused.
+- **`assists_count`** left `GET …/assessments/{id}/products`. No screen
+  drew it.
+- **Nothing in `_run_loop` changed.** It never read the value: it
+  excludes `platform_only` and credits the rest.
+
+**Bench (wl-util-1, `wingrc_verify_ra`, at `db4696a`, 2026-12-29).**
+- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2440
+  passed, 103 skipped. ruff clean.
+- **Mutations, each made inside the container and restored, each
+  caught:**
+  1. validation accepts `assists` again: the dry-run test fails;
+  2. the "what to write" hint dropped: the same test fails;
+  3. H7 back in the list: the written-out list test fails;
+  4. the model's CHECK still listing `assists`: the model-against-database
+     test fails;
+  5. `assists_count` back on the route: the products test fails.
+- **Migration 0081 on a copy of live's data** (`pg_dump` piped into the
+  bench's database; live itself untouched), with 5 crediting rows set to
+  `assists` first, across 2 baseline versions:
+  - it printed `0081: 5 baseline_control row(s) mapped from assists to customer_system`;
+  - 32 `customer_system` and 71 `platform_only` afterwards, as on live;
+  - two `audit_log` rows, one per version, naming the controls (1 and 4);
+  - **the rows activation credits numbered 32 before and 32 after**
+    (`coverage_basis <> 'platform_only'`, the loop's own filter). Each
+    assessment's score, the status and responsibility counts and the 15
+    evidence tasks were identical too, which the migration could not
+    have moved: it writes `baseline_control` and `audit_log` only;
+  - the constraint then refused an `assists` row.
+- **The same migration on the copy with nothing planted** printed
+  `0 baseline_control row(s) mapped` and wrote no audit row. That is
+  what live's deploy will print.
+- **A correction to the first run.** Its before-and-after comparison
+  printed "identical" over fewer lines than it named: three of my
+  queries had a `GROUP BY` error and the snapshot stopped at the first.
+  The migration step was run again with the queries fixed, and the
+  numbers here are from that run. The suite and the mutations are from
+  the first.
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched.
+- **Not run on the bench:** the frontend's tests (the legend, the two
+  dropdown answers, the sentence for a file that says `assists`). CI runs
+  them.
+
+**Walk (after the deploy).**
+1. Jarrod: Library > Tools, open any tool's import wizard on a row that
+   is not "Customer owns". "On whose systems?" offers two answers,
+   Customer system and Platform only. Assists is not there.
+2. Jarrod: open the legend. The "On whose systems?" line ends by
+   saying a tool that helps but does not do the whole job is the
+   customer's systems, with what it does not do under "What the vendor
+   does" and in the row's note.
+3. Mine, over SSH: the backend's log at its start has
+   `0081: 0 baseline_control row(s) mapped from assists to customer_system`
+   (migrations run when the backend starts, so the line is there and not
+   in `deploy.sh`'s output);
+   `/health` reads migration `0081_coverage_basis_no_assists`; the
+   route probe's line shows 0 wrong.
+
+---
 
 **Found 2026-11-02. Not fixed, and not to be fixed inside the Tool
 Import wizard.** There are three values and two behaviours. `_run_loop`
@@ -22221,23 +22536,35 @@ either way.
 **The order, decided 2026-12-03 (Jarrod), so it is not reopened at
 every planning session:**
 
-1. Tool Import T.2 (`docs/PLAN-tool-import.md`);
-2. Tool Import T.3;
-3. the kiosk ("Kiosk pages: visitor sign-in");
-4. N, the document library (N.4 and N.5, `docs/PLAN-document-library.md`).
+1. Tool Import T.2 (`docs/PLAN-tool-import.md`), its bench measurement
+   first;
+2. Tool Import T.3. T.2 shows recommendations and nothing can be
+   accepted until T.3, so stopping between them would leave the wizard
+   half-finished where it is walked;
+3. the met-and-inherited warning ("The rule that nothing is met without
+   evidence has no code behind it"), placed here on 2026-12-29. It
+   moves ahead only if a bundle is going to a real assessor before
+   T.3 lands;
+4. the kiosk ("Kiosk pages: visitor sign-in");
+5. N, the document library (N.4 and N.5, `docs/PLAN-document-library.md`).
 
 **Waiting, and not to be proposed again until T.2, T.3 or the kiosk is
 done:** the rest of Q, O (the public docs site), R (deploy the scanned
 image) and Z (screen tests as a product-wide expectation).
 
-**Exceptions, taken in a gap between those slices.** They change what
-the SSP and the CRM assert, not what the product can do, so they are
-closed before a bundle goes to a real assessor:
-- "`coverage_basis = assists` is credited exactly like
-  `customer_system`";
-- "What inherited means for the score is unchecked";
-- "The rule that nothing is met without evidence has no code behind
-  it".
+**The three exceptions of 2026-12-03 are placed or closed (2026-12-29).**
+They changed what the SSP and the CRM assert, not what the product can
+do, so they were to be closed before a bundle goes to a real assessor.
+The first, "The rule that nothing is met without evidence has no code
+behind it", is decided and scoped, and is item 3 above.
+
+The third, "`coverage_basis = assists` is credited exactly like
+`customer_system`", was closed on 2026-12-29 by removing the value,
+before T.2. Its entry stays in Planned until the walk. The second,
+"What inherited means for the score is unchecked", was read against
+the authority the same day (Done): the score is right, and what is
+left is part of the met-without-evidence entry, which now covers both
+statuses.
 
 ---
 

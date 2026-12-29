@@ -135,6 +135,20 @@ def seed_baselines(session: Session) -> dict[str, Any]:
     }
 
 
+def _coverage_basis(entry: dict[str, Any], control_id: str) -> str:
+    """The entry's coverage basis, defaulting as before. `assists` is
+    refused by name: the database no longer takes it (migration 0081),
+    and a constraint error would not say what to write instead."""
+    basis = entry.get("coverage_basis", "customer_system")
+    if basis == "assists":
+        raise ValueError(
+            f"{control_id}: coverage_basis 'assists' was removed; it was credited "
+            "exactly like 'customer_system'. Use 'customer_system', and say in the "
+            "note and provider_contribution what the tool does not do."
+        )
+    return basis
+
+
 def _evidence_sort_key(t: tuple[str, str, str | None]) -> tuple[str, str, str]:
     """Sort key for an (artifact, type, kb) evidence tuple. kb can be None;
     coercing it to "" avoids "'<' not supported between NoneType and str"
@@ -303,7 +317,7 @@ def _seed_product(
             incoming_by_control[ctrl.id] = {
                 "objectives": entry.get("objectives") or [],
                 "classification": entry["classification"],
-                "coverage_basis": entry.get("coverage_basis", "customer_system"),
+                "coverage_basis": _coverage_basis(entry, ctrl_id_str),
                 "provider_contribution": entry.get("provider_contribution"),
                 "customer_action": entry.get("customer_action"),
                 "note": entry.get("note"),

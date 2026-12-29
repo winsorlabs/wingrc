@@ -72,6 +72,19 @@ applies to what is read from it.
 | File | Title | Publisher | Version / date | Source URL | Retrieved | SHA-256 |
 |---|---|---|---|---|---|---|
 | `OrgDefinedParmsNISTSP800-171.pdf` | Department of Defense Organization-Defined Parameters for National Institute of Standards and Technology Special Publication 800-171 Revision 3 | DoD CIO; memorandum signed by David W. McKeown, Performing the Duties of the Deputy DoD CIO for Cybersecurity | Signed 10 April 2025; cleared for open publication 15 April 2025 (DoD Office of Prepublication and Security Review, stamp on page 1); 53 pages | Not recorded: supplied by Jarrod, committed 2026-11-05 | 2026-11-05 | `fd83ecf4e0998f0b29d5e6f222e7364ce67eb6fdedb5ac4f34ec4310ba495916` |
+| `AssessmentGuideL2v2.pdf` | CMMC Assessment Guide Level 2 | DoD CIO (DoD-CIO-00003, ZRIN 0790-ZA19; "Distribution Statement A. Approved for public release. Distribution is unlimited.", page ii) | Version 2.13, September 2024; 276 pages | https://dodcio.defense.gov/Portals/0/Documents/CMMC/AssessmentGuideL2v2.pdf (the site refuses scripted downloads; downloaded in a browser by Jarrod) | 2026-12-29 | `0dcaba1626a0d23893981d74dd3f0f2338fff54cece67d81bc811ce76392d867` |
+
+Data derived from the Assessment Guide:
+`backend/app/seeds/cmmc_official_guidance.yaml`, whose header has cited
+this version by this hash since it was generated. The file committed
+here on 2026-12-29 matches that hash, so it is the document that data
+was read from. The reading of how a requirement an outside provider
+performs is scored (`docs/roadmap.md`, "What inherited means for the
+score is unchecked") quotes page 11. **The file name carries no minor
+version, so the version is this row's to state:** an earlier revision
+of the guide had a section on inherited objectives that v2.13 does not,
+and a claim recalled from the older one was reported as fact on
+2026-12-29 before this file was read.
 
 Data derived from the ODP memo: `backend/app/seeds/odp_dod_rev3.json`
 (by `scripts/odp/extract_odp.py`), which the ODP list template cites

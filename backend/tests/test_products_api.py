@@ -529,5 +529,5 @@ def test_coverage_basis_counts_in_product_list(client, db_session, fake_msp_admi
 
     assert p["customer_system_count"] == 2
     assert p["platform_only_count"] == 1
-    assert p["assists_count"] == 0
+    assert "assists_count" not in p
     assert p["customer_owns_count"] == 1

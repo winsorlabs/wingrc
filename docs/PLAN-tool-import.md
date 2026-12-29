@@ -84,7 +84,8 @@ set).
 **Which rows count.** The tenant's pinned baseline version, minus every
 row that is `customer_owns` or `platform_only` (`engine.py:1084`).
 `provider_satisfies` and `shared` remain, under `customer_system` or
-`assists`, treated alike. Unchanged.
+`assists`, treated alike. Unchanged. (`assists` was removed on
+2026-12-29 and its rows became `customer_system`.)
 
 **Per objective the product newly joins:**
 - **Status** (`assessment.contributor_added_status`):
@@ -334,8 +335,10 @@ the value:
 - **On whose systems?** Where the tool's part happens. Heimdal's
   scheduled scans run on the customer's endpoints: the customer's. SSO
   into the Heimdal console protects only the vendor's platform: not
-  coverage, and never credited. `assists` is credited exactly like
-  `customer_system` at activation, and the legend says so.
+  coverage, and never credited. A tool that helps but does not do the
+  whole job is the customer's systems, with what it does not do said
+  under "What the vendor does" and in the note (`assists`, a third
+  answer, was removed on 2026-12-29).
 - **Recommendation and Source:** what the research suggests and where it
   read it (T.2 onward). Before T.2 these columns are absent, and so are
   their lines.
@@ -384,8 +387,8 @@ platform*. H3 below uses it.
 
 That is the cost of decision (a), and it is stated here so nobody
 expects more. The reasons below still matter for coverage basis. They
-are shown on the row as the reason to read it carefully (H3, H5 and H7
-are about coverage). They no longer decide whether a coverage basis can
+are shown on the row as the reason to read it carefully (H3 and H5
+are about coverage; H7 was, until 2026-12-29). They no longer decide whether a coverage basis can
 be bulk-accepted, because none can.
 
 A classification is held back for any of these reasons, and the screen
@@ -415,7 +418,10 @@ Proposed additions, each with its reason. Each is Jarrod's to accept
   _disclaims_coverage`, the existing check), while the recommended
   classification credits coverage. The mechanism exists; this only
   routes it.
-- **H7. `assists` recommended without a verified citation.** Activation
+- **H7 was removed on 2026-12-29, with `assists` itself** (Jarrod;
+  `docs/roadmap.md`, "`coverage_basis = assists` is credited exactly
+  like `customer_system`"). The number is not reused. As it stood:
+  **`assists` recommended without a verified citation.** Activation
   credits `assists` exactly like `customer_system`, so it carries H5's
   exposure. And "partial" is precisely where a person's knowledge of the
   deployment matters.
@@ -519,7 +525,8 @@ nearly every row is invalid.
   propose coverage and may never override a CRM disclaim, in code. H1
   adds a hold. It never adds an override.
 - **`assists` is credited like `customer_system`.** The legend says so.
-  The wording is not the fix; that gap keeps its own entry.
+  The wording is not the fix; that gap keeps its own entry. **Fixed
+  2026-12-29 by removing the value** (migration 0081).
 - **No `control_state.status`, responsibility or SPRS change.** Neither a
   recommendation run, an accept nor an apply touches a control state. A
   test asserts it: control states, history and score are unmoved across

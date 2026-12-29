@@ -10,6 +10,7 @@ import {
   PRODUCT_PROBLEM_TEXT,
   rowIsWrong,
 } from "./baselineReview";
+import { COVERAGE_BASES, COVERAGE_BASIS_LABELS } from "./baseline";
 import type { RowProblem } from "../types";
 
 // Written out from backend/app/baseline_import.py's PROBLEM_KINDS, not read
@@ -24,6 +25,19 @@ const ROW_KINDS = [
   "evidence_artifact_missing", "evidence_type_invalid",
 ];
 const NON_ROW_KINDS = ["file_malformed", "row_malformed", "product_field_required", "product_key_invalid"];
+
+describe("a coverage basis that was removed", () => {
+  it("says what to choose instead of assists", () => {
+    const said = kindText("coverage_basis_invalid").detail("assists");
+    expect(said).toContain("was removed");
+    expect(said).toContain("customer's systems");
+    expect(kindText("coverage_basis_invalid").detail("bogus")).toContain("is not one of the answers");
+  });
+  it("offers two answers to on whose systems", () => {
+    expect([...COVERAGE_BASES]).toEqual(["customer_system", "platform_only"]);
+    expect(Object.keys(COVERAGE_BASIS_LABELS)).toEqual(["customer_system", "platform_only"]);
+  });
+});
 
 const p = (row_index: number | null, kind: string, value: string | null = null): RowProblem => ({
   row_index, field: null, message: "controls[0] backend sentence", kind, value,

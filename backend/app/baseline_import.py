@@ -43,7 +43,19 @@ from .models import (
 from .seeds.baselines import _seed_product, normalize_product_key
 
 _VALID_CLASSIFICATIONS = frozenset({"provider_satisfies", "shared", "customer_owns"})
-_VALID_COVERAGE_BASES = frozenset({"customer_system", "platform_only", "assists"})
+_VALID_COVERAGE_BASES = frozenset({"customer_system", "platform_only"})
+# `assists` was a third value until migration 0081. It was credited exactly
+# like customer_system, so a file that still carries it is told what to
+# write instead, rather than only that the value is unknown.
+_ASSISTS_REMOVED = (
+    " 'assists' was removed: it was credited exactly like 'customer_system'. "
+    "Use 'customer_system', and say in the note and provider_contribution what "
+    "the tool does not do."
+)
+
+
+def _removed_basis_hint(value: object) -> str:
+    return _ASSISTS_REMOVED if value == "assists" else ""
 _VALID_EVIDENCE_TYPES = frozenset({"screenshot", "export", "document", "link", "policy"})
 
 # A live compliance claim this re-import would disturb the justification
@@ -298,7 +310,8 @@ def validate_structured(
                 problems.append(
                     ValidationProblem(
                         f"controls[{idx}].coverage_basis {coverage_basis!r} must be one of "
-                        f"{sorted(_VALID_COVERAGE_BASES)}.",
+                        f"{sorted(_VALID_COVERAGE_BASES)}."
+                        f"{_removed_basis_hint(coverage_basis)}",
                         row_index=idx, field="coverage_basis",
                         kind="coverage_basis_invalid", value=str(coverage_basis),
                     )
@@ -311,7 +324,8 @@ def validate_structured(
                         f"controls[{idx}].coverage_basis must be explicitly set to one of "
                         f"{sorted(_VALID_COVERAGE_BASES)} for classification={classification!r} "
                         "-- reviewer must confirm whether this credits the customer's CUI "
-                        "systems or only the vendor's own platform.",
+                        "systems or only the vendor's own platform."
+                        f"{_removed_basis_hint(coverage_basis)}",
                         row_index=idx, field="coverage_basis",
                         kind=(
                             "coverage_basis_unset" if coverage_basis in (None, "")

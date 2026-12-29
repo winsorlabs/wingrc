@@ -189,8 +189,11 @@ def _clean(**over) -> RowFacts:
     return RowFacts(**base)
 
 
-def test_the_reasons_are_h1_to_h8():
-    assert list(HELD_BACK_REASONS) == ["H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8"]
+def test_the_reasons_are_h1_to_h8_without_h7():
+    """H7 held back `assists` without a verified citation. The value was
+    removed (migration 0081), so the reason went with it. The number is
+    not reused: H8 keeps its name, which the plan and the screen use."""
+    assert list(HELD_BACK_REASONS) == ["H1", "H2", "H3", "H4", "H5", "H6", "H8"]
     assert all(HELD_BACK_REASONS.values())
 
 
@@ -318,18 +321,20 @@ def test_h6_the_rows_own_text_reads_as_a_disclaim_while_crediting():
     assert held_back(_clean(row_texts=("Agent installed on every endpoint.",))) == ()
 
 
-def test_h7_assists_without_a_verified_citation():
-    assert (
-        held_back(_clean(recommended_classification="shared", recommended_coverage_basis="assists"))
-        == ()
-    )
-    assert held_back(
-        _clean(
-            recommended_classification="shared",
-            recommended_coverage_basis="assists",
-            citations=(_one("crm", "RocketCyber encrypts all customer data at rest"),),
-        )
-    ) == ("H2", "H7")
+def test_no_reason_is_h7_whatever_basis_a_model_names():
+    """A model may still answer `assists`. Nothing special holds it back,
+    because validation refuses the value (H8, from the dry run) and a
+    coverage basis is never bulk-accepted anyway."""
+    unverified = (_one("crm", "RocketCyber encrypts all customer data at rest"),)
+    for basis in ("assists", "customer_system", "platform_only", None):
+        for cites in ((), unverified):
+            assert "H7" not in held_back(
+                _clean(
+                    recommended_classification="shared",
+                    recommended_coverage_basis=basis,
+                    citations=cites,
+                )
+            )
 
 
 def test_h8_a_validation_problem():
