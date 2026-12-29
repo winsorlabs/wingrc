@@ -20477,11 +20477,53 @@ the call the product makes.
 **Citations: the check works, and how much it finds depends on the
 document.**
 - **RocketCyber:** 71 of 72 quotes found, then 78 of 80.
-- **Datto RMM:** 40 of 64, then 70 of 76. The quotes not found were not
-  read one by one. Its CRM extracts differently, which is the likely
-  reason and is not established.
+- **Datto RMM:** 40 of 64, then 70 of 76. The misses were then read one
+  by one; see the next block. None was absent from the document.
 - Every entry came back with at least one citation and with reasoning,
   on all four runs.
+
+**Why Datto RMM verified at 62%: every one of the 24 quotes is in the document (read one by one, 2026-12-29).** None was absent. Jarrod asked for the split before the prompt is written, because the two answers have opposite consequences: an absent quote means the check works, and a present one means the check is manufacturing "unverified".
+
+| What stopped the match | Run 1 (24 misses) | Run 2 (6 misses) |
+|---|---|---|
+| The quote is absent from the document | 0 | 0 |
+| The model put its own bracketed note inside the quote | 18 | 0 |
+| The same, and a line-break hyphen as well | 2 | 0 |
+| A line-break hyphen only: a verbatim quote the matcher missed | 4 | 6 |
+
+- **The bracketed note.** The CRM is a table whose first cell names the
+  objective. The model carried that into the quote as its own
+  annotation, as in `... this objective. [AC.L2-3.1.8[a]] CUSTOMER is
+  responsible ...`, or closed a quote with `[AU.L2-3.3.1 objectives a
+  through f]` or `[repeated for all IA.L2-3.5.4 through IA.L2-3.5.11
+  objectives]`. The words either side are in the document, in order.
+  The quote as given is not, so the check did what it says. **This is
+  the model not quoting verbatim, and its fix is the prompt.** Run 2,
+  same prompt, did it on none of its 76 citations, so it is unstable
+  behaviour, not a property of the document.
+- **The line-break hyphen.** The PDF's text has `agent- equipped`,
+  `replay- resistant`, `sign- on`, `security- related`, `installed-
+  systems` and `ac.l2- 3.1.1[d]`, where a line wrapped after a hyphen.
+  The model quotes `agent-equipped`, correctly. **These are false
+  "unverified" verdicts on true quotes: 4 of run 1's 24 and all 6 of
+  run 2's.** `recommendation_check`'s docstring already says a word
+  hyphenated across a line break is not rejoined and comes back
+  unverified. That was written as an accepted limit. On this CRM it is
+  every miss a careful run made.
+- **How it was read.** Each miss was printed beside the closest passage
+  of the extracted text and read, then each was re-tested with one
+  change at a time: the bracketed note treated as a gap, the hyphen
+  rejoined, or both. All 24 and all 6 were then found. Offline, in a
+  container from live's image with no network; the test's matcher is
+  analysis only, not the product's.
+- **What it means for T.2, undecided:**
+  - the prompt says a quote is copied characters only, with nothing
+    added inside it, and names the bracketed-id case;
+  - the matcher's treatment of a hyphen followed by a line break is a
+    decision, because the module's rule is that nothing normalised may
+    make an absent passage present;
+  - with both, Datto RMM's two runs would have verified 64 of 64 and 76
+    of 76. That is this document, not a forecast.
 
 **Run-to-run disagreement on one CRM: evidence, not a caveat.** The same
 RocketCyber document, the same prompt, two runs:
