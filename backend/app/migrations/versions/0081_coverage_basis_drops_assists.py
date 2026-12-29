@@ -18,7 +18,8 @@ baseline version that held such rows, naming the controls. The rows of a
 version are otherwise never edited (roadmap item P), and this edit moves
 nothing they do.
 
-The count is printed, so a deploy's output says how many were mapped.
+The count is printed, so the backend's log at its start says how many
+were mapped.
 
 Revision ID: 0081_coverage_basis_no_assists
 Revises: 0080_baseline_generate_job

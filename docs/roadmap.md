@@ -19784,6 +19784,81 @@ is doing it. It points the same way as the clone-outside-`C:\dev` test
 above, and gives that clone one more thing to watch for: a lock left
 behind with no git process running.
 
+### wl-util-1 keeps going down without a clean shutdown -- recorded 2026-12-29; the cause is Jarrod's to chase
+
+**Recorded 2026-12-29 (Jarrod).** Three boots in December had no clean
+shutdown before them, after one in November that was put down to a power
+cut. The record should hold the pattern, not the one missed snapshot.
+**Open:** the cause. It is Jarrod's to find, on the hypervisor and the
+power, which the `claude` account cannot see. Nothing is built here.
+
+**Read from what survives, 2026-12-29.** The `claude` account cannot read
+the system journal, so each event is read from three places:
+- Postgres's own log, which says at every start whether it was shut down
+  or "was interrupted; last known up at" a time;
+- `last -x`, a boot with no shutdown record before it;
+- the gap in `job_run`, where the worker writes a row at least hourly.
+
+**Postgres's log holds nine unclean starts since its container was made
+on 2026-09-22, and six since 2026-11-06.** Jarrod counted four in two
+months. The log has two more in November that nobody recorded.
+
+| Back up (UTC) | Last sign of life | Down for | What it cost |
+|---|---|---|---|
+| 2026-09-27 17:16 | checkpoint 09-26 07:22 | up to 34 h | before snapshots existed |
+| 2026-09-28 20:12 | checkpoint 19:21 | under 1 h | the same |
+| 2026-10-05 15:20 | checkpoint 10-02 20:29 | up to 67 h | the same |
+| 2026-11-06 13:27 | checkpoint 08:57 | up to 4.5 h | not recorded at the time |
+| 2026-11-09 20:01 | backend log, 11-07 02:15 | 66 h | three nightly snapshots; recorded in item S's entry, and put down to a power cut at Jarrod's home |
+| 2026-11-11 14:45 | checkpoint 14:07 | under 40 min | not recorded at the time |
+| 2026-12-09 20:52 | memory sampler, 12-08 01:14 | 43.6 h | the 12-08 and 12-09 snapshots; the memory sampler started for #159's walk, cut off mid-run; the 12-08 daily jobs |
+| 2026-12-16 01:19 | checkpoint 00:49 | under 30 min | nothing was due |
+| 2026-12-17 18:55 | `job_run`, 00:52 | 18 h | the 12-17 snapshot, so the 14 kept run 12-15, 12-16, then 12-18 on |
+
+The clean stops in the same log are the ones somebody made: 2026-10-14,
+and two on 2026-12-07 (the Docker upgrade and the kernel reboot).
+
+**What each one costs, whatever the cause.**
+- **Postgres goes down without flushing.** It recovers from its log at
+  the next start. Each December recovery replayed almost nothing (the
+  redo ranges are 21 KB, 208 bytes and 208 bytes), because the database
+  was idle each time. That is luck about when, not a property of the
+  failure.
+- **A generate in progress is killed.** Since #159 the worker runs it,
+  and a killed worker leaves the job for the next start to record as
+  failed (`generate_jobs.reconcile_orphans`). None was running: live's
+  `baseline_generate_job` table is empty.
+- **Whatever cron was due is skipped, and nothing runs it late.** The
+  nightly snapshot is the one that matters. The host was down at 03:17
+  UTC on three December nights (12-08, 12-09, 12-17) and three in
+  November. The staleness alarm fires past 50 hours, to msp_admin. If it
+  showed in December, nobody was signed in to see it.
+- **No scheduled job due in the window runs until the host is back.**
+  That includes the certificate check, whose banner is the only prompt
+  to renew.
+
+**The data, checked read-only on 2026-12-29, by item S's reasoning for
+the November crash.** Data checksums are on. Every snapshot since the
+last boot ran `pg_dump`, which reads every table page into buffers that
+were empty after the restart, and `pg_stat_database.checksum_failures`
+is 0 for `wingrc`. `pg_index` holds no invalid index. As in November,
+that covers table pages, not indexes, and not rows that are logically
+wrong.
+
+**What is not known.**
+- **The cause.** November's was a power cut. Three more in nine days in
+  December, two of them about 01:00 UTC on consecutive nights
+  (12-16 00:49 to 01:19, 12-17 after 00:52), look less like chance. That
+  is an observation, not a finding.
+- **When exactly each one went down.** The backend's container log holds
+  no lines for the two later December windows, so those are bounded by
+  Postgres's last checkpoint and the last `job_run` row.
+
+**What would make the next one cost less, none of it built or proposed
+for now:** a UPS or host-side autostart is the hypervisor's; a snapshot
+run at boot when the newest is older than a day would cover the skipped
+cron. Raise it when the cause is known.
+
 ### Kiosk pages: visitor sign-in -- not built; gated on three decisions
 
 **Jarrod, 2026-10-19. Written up only; nothing here is built.** It queues
@@ -20270,6 +20345,12 @@ generate body is shown to need none (`tests/generate_job_support.py`).
   fake Messages API.
 
 ### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
+
+**`assists` and H7 are gone (2026-12-29, branch `remove-assists`).**
+Coverage basis has two values, and the held-back list is H1 to H6 and
+H8. Where this entry describes `assists`, the legend's line about it,
+or H7, it describes the product before that date ("`coverage_basis =
+assists` is credited exactly like `customer_system`").
 
 **T.2's two pure checks built (2026-12-02, branch `t2-citation-check`);
 the rest of T.2 waited for the generate as a background job, built the
@@ -22024,8 +22105,9 @@ This is the third instance of one idea in this product:
 - `platform_only` versus `customer_system`: coverage of the vendor's own
   platform is not coverage of the customer's systems (CLAUDE.md's hard
   rule);
-- `assists`: partial coverage, credited like full ("`coverage_basis =
-  assists` is credited exactly like `customer_system`", below);
+- `assists`: partial coverage, credited like full, until the value was
+  removed on 2026-12-29 ("`coverage_basis = assists` is credited
+  exactly like `customer_system`", below);
 - a defined parameter, which is not a satisfied control.
 
 The list states what it evidences, in its own description: "This list
@@ -22165,7 +22247,117 @@ built.**
 - **When built:** each picker's empty start written out in a test, and
   Assign with no letter refused, in each.
 
-### `coverage_basis = assists` is credited exactly like `customer_system`
+### `coverage_basis = assists` is credited exactly like `customer_system` -- found 2026-11-02; `assists` removed 2026-12-29
+
+**Open (2026-12-29):** built and bench-verified on branch `remove-assists`. Not merged, not deployed, and the walk at the end of this block is not done. It moves to Done in the PR that records the walk.
+
+**Closed by a decision: `assists` is removed (Jarrod, 2026-12-03; recorded and built 2026-12-29, branch `remove-assists`).** He decided it on 2026-12-03 and it never reached this file, so on 2026-12-29 the entry below still offered two readings. What follows the rule is the entry as it stood.
+
+**Why (Jarrod).**
+- **It read as a weaker claim while asserting an identical one.**
+  Activation credited `assists` exactly like `customer_system`: the same
+  status, responsibility, evidence tasks and CRM line, in a document an
+  assessor reads.
+- **The other reading has nowhere to land.** CMMC scoring is binary per
+  objective under 32 CFR 170.24, so "partial coverage" cannot affect the
+  score however it is worded. Designing CRM and SSP language for a
+  distinction the methodology cannot honour produces a nicer record, not
+  a truer one.
+
+**Where the meaning goes.** "This tool helps but does not satisfy the
+objective" belongs in the row's Note and Provider contribution ("What
+the vendor does" on the screen), which a practitioner reads. It does not
+belong in an enum that feeds scoring. The wizard's legend now says so.
+
+**Existing rows are mapped to `customer_system`, not dropped (migration
+0081).** They were credited identically, so the mapping changes no
+score and no claim. That it changes nothing is itself the argument for
+the removal.
+- **This replaces reading 2's cost below,** which had each row decided by
+  a person and a new baseline version per product. Neither is needed
+  when nothing a row does can move. The rows are edited in place, which
+  item P's versions otherwise never are, and the migration writes an
+  `audit_log` row per baseline version it touched
+  (`baseline.coverage_basis.assists_removed`), naming the controls, so
+  what was labelled `assists` stays findable.
+- **Classification is untouched.** Reading 2 paired the move with
+  `shared`. A row keeps whatever a person gave it.
+- **On live: 0 rows.** Read 2026-12-29, as the owner, so RLS hid
+  nothing: 103 `baseline_control` rows, 32 `customer_system` and 71
+  `platform_only`. The migration prints its count, so the backend's log
+  at its start says it again.
+
+**What changed.**
+- **The database and the model** take two values
+  (`ck_baseline_control_coverage_basis`).
+- **A file that still says `assists` is refused and told what to write:**
+  use `customer_system`, and say in the note and provider contribution
+  what the tool does not do. The dry run says it on a crediting row and
+  on a `customer_owns` one; `seed-baselines` says it before the database
+  would.
+- **The wizard** offers two answers to "On whose systems?".
+- **H7 is gone** ("`assists` recommended without a verified citation"),
+  before T.2 builds on it. The held-back list is H1 to H6 and H8. H8
+  keeps its name, and the number 7 is not reused.
+- **`assists_count`** left `GET …/assessments/{id}/products`. No screen
+  drew it.
+- **Nothing in `_run_loop` changed.** It never read the value: it
+  excludes `platform_only` and credits the rest.
+
+**Bench (wl-util-1, `wingrc_verify_ra`, at `db4696a`, 2026-12-29).**
+- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2440
+  passed, 103 skipped. ruff clean.
+- **Mutations, each made inside the container and restored, each
+  caught:**
+  1. validation accepts `assists` again: the dry-run test fails;
+  2. the "what to write" hint dropped: the same test fails;
+  3. H7 back in the list: the written-out list test fails;
+  4. the model's CHECK still listing `assists`: the model-against-database
+     test fails;
+  5. `assists_count` back on the route: the products test fails.
+- **Migration 0081 on a copy of live's data** (`pg_dump` piped into the
+  bench's database; live itself untouched), with 5 crediting rows set to
+  `assists` first, across 2 baseline versions:
+  - it printed `0081: 5 baseline_control row(s) mapped from assists to customer_system`;
+  - 32 `customer_system` and 71 `platform_only` afterwards, as on live;
+  - two `audit_log` rows, one per version, naming the controls (1 and 4);
+  - **the rows activation credits numbered 32 before and 32 after**
+    (`coverage_basis <> 'platform_only'`, the loop's own filter). Each
+    assessment's score, the status and responsibility counts and the 15
+    evidence tasks were identical too, which the migration could not
+    have moved: it writes `baseline_control` and `audit_log` only;
+  - the constraint then refused an `assists` row.
+- **The same migration on the copy with nothing planted** printed
+  `0 baseline_control row(s) mapped` and wrote no audit row. That is
+  what live's deploy will print.
+- **A correction to the first run.** Its before-and-after comparison
+  printed "identical" over fewer lines than it named: three of my
+  queries had a `GROUP BY` error and the snapshot stopped at the first.
+  The migration step was run again with the queries fixed, and the
+  numbers here are from that run. The suite and the mutations are from
+  the first.
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched.
+- **Not run on the bench:** the frontend's tests (the legend, the two
+  dropdown answers, the sentence for a file that says `assists`). CI runs
+  them.
+
+**Walk (after the deploy).**
+1. Jarrod: Library > Tools, open any tool's import wizard on a row that
+   is not "Customer owns". "On whose systems?" offers two answers,
+   Customer system and Platform only. Assists is not there.
+2. Jarrod: open the legend. The "On whose systems?" line ends by
+   saying a tool that helps but does not do the whole job is the
+   customer's systems, with what it does not do under "What the vendor
+   does" and in the row's note.
+3. Mine, over SSH: the backend's log at its start has
+   `0081: 0 baseline_control row(s) mapped from assists to customer_system`
+   (migrations run when the backend starts, so the line is there and not
+   in `deploy.sh`'s output);
+   `/health` reads migration `0081_coverage_basis_no_assists`; the
+   route probe's line shows 0 wrong.
+
+---
 
 **Found 2026-11-02. Not fixed, and not to be fixed inside the Tool
 Import wizard.** There are three values and two behaviours. `_run_loop`
@@ -22233,11 +22425,13 @@ image) and Z (screen tests as a product-wide expectation).
 **Exceptions, taken in a gap between those slices.** They change what
 the SSP and the CRM assert, not what the product can do, so they are
 closed before a bundle goes to a real assessor:
-- "`coverage_basis = assists` is credited exactly like
-  `customer_system`";
 - "What inherited means for the score is unchecked";
 - "The rule that nothing is met without evidence has no code behind
   it".
+
+The third, "`coverage_basis = assists` is credited exactly like
+`customer_system`", was closed on 2026-12-29 by removing the value,
+before T.2. Its entry stays in Planned until the walk.
 
 ---
 
