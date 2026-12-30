@@ -391,6 +391,13 @@ are shown on the row as the reason to read it carefully (H3 and H5
 are about coverage; H7 was, until 2026-12-29). They no longer decide whether a coverage basis can
 be bulk-accepted, because none can.
 
+**The structural rules are the guard, and this list is a reading aid
+that fires rarely (Jarrod, 2026-12-30).** This section first
+described the list as what makes bulk accept safe. On real documents
+it marks few rows (`docs/roadmap.md`, "T.2's backend"). What protects
+is that no coverage basis and no `provider_satisfies` is ever
+bulk-accepted, whatever the list says.
+
 A classification is held back for any of these reasons, and the screen
 names which. There is no confidence score and none will be added. A
 number invites tuning and tells a reviewer nothing about why.
@@ -660,8 +667,9 @@ nearly every row is invalid.
       migration 0082) and its read route. The model call is streamed,
       with 32,768 output tokens and 600 s for the document call. Which
       pass verified a citation stays in the record and is not shown
-      (Jarrod). Owed: one real model call through the product's path,
-      and the wizard's column.
+      (Jarrod). One real call ran through the product's path on
+      2026-12-30 and arrived at 9,007 output tokens, so an answer
+      past 16,384 is still unshown. Owed: the wizard's column.
     - **Decided 2026-12-30 (Jarrod):** an uploaded document is
       counted as the vendor's and the upload does not ask, so H5
       marks a `provider_satisfies` row on the customer's systems
