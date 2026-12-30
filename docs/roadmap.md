@@ -20576,7 +20576,7 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
-**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: the wizard's column, and whether 600 s stays given one call measured at 49 tokens a second (below). An answer of 19,921 output tokens has arrived through the streamed call. What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: the wizard's column. An answer of 19,921 output tokens has arrived through the streamed call, and the document call's limit is now 750 s, derived from the cap (below). What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
 
 **What was built.**
 - **The prompt** (`importers/document.py`). Every entry also returns a
@@ -20618,7 +20618,7 @@ document.**
 - **The settings:** output cap 32,768 (about 64 rows at 500 tokens a
   row; required, since Datto RMM's 30 rows took 84% of the old cap) and
   600 s for the document call (the cap at the slowest rate measured,
-  32,768 / 58 = 565 s).
+  32,768 / 58 = 565 s). **750 s since 2026-12-30,** below.
 
 **Decisions (Jarrod, 2026-12-30, on what the build proposed).**
 - **An uploaded document is counted as the vendor's, and the upload
@@ -20752,7 +20752,19 @@ answer through `run_completion`.**
   would be stopped by the limit. The Datto generate ran at 69. An
   answer that fills the cap is about 64 rows, twice the largest seen,
   so this is a margin that is thinner than stated, not a failure seen.
-  Whether 600 s stays is Jarrod's.
+- **The limit is now derived from the cap: 750 s (Jarrod, 2026-12-30).**
+  The cap and the limit were two independent numbers and this run
+  showed they contradicted each other: the cap permitted 32,768 tokens
+  and the limit stopped a call before that many could be produced at
+  the slowest rate observed. A limit that cannot be reached is the
+  nginx 300-second window again. So: limit = cap / an assumed
+  worst-case rate, with margin. Rates seen are 49, 58, 68 and 69; the
+  assumption is 45, below all of them; 32,768 / 45 = 729 s, so 750.
+  The arithmetic and the assumed rate are in the comment beside both
+  values (`generate_jobs.py`, `importers/document.py`), and
+  `test_the_document_calls_limit_lets_an_answer_reach_the_output_cap`
+  fails when one moves without the other. A call seen slower than 45
+  means revisit the pair. 750 s was not itself run against a model.
 - **Teardown:** no volumes added or removed; live's five containers
   untouched. The key is Jarrod's to revoke.
 
