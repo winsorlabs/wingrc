@@ -815,7 +815,8 @@ describe("ToolImportWizard — T.2: the recommendation column", () => {
     expect(details[0].textContent).toContain("Held back: No source found: no citation");
     expect(details[0].textContent).toContain("Fully handled by the platform for you.");
     expect(details[0].textContent).toContain("Unverified: this quote was not found in the source it names. It counts as no source.");
-    expect(details[0].textContent).toContain("That is the model's claim");
+    expect(details[0].textContent).toContain("That is the model's claim, and nothing checked it.");
+    expect(details[0].textContent).not.toContain("the quote is there");
 
     fireEvent.click(screen.getByRole("button", { name: /1 is held back/ }));
     expect(screen.queryByRole("textbox", { name: "Control(s) for row 0" })).toBeNull();

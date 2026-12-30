@@ -51,10 +51,17 @@ describe("a citation's outcome, in words", () => {
 
 describe("the model's label", () => {
   it("is said as the model's claim", () => {
-    expect(labelSentence("vendor_platform")).toContain("the vendor's own platform");
-    expect(labelSentence("customer_systems")).toContain("the customer's systems");
-    expect(labelSentence("customer_systems")).toContain("the model's claim");
-    expect(labelSentence(null)).toBeNull();
+    expect(labelSentence("vendor_platform", true)).toContain("the vendor's own platform");
+    expect(labelSentence("customer_systems", true)).toContain("the customer's systems");
+    expect(labelSentence("customer_systems", true)).toContain("the model's claim");
+    expect(labelSentence(null, true)).toBeNull();
+  });
+
+  it("does not say the quote was checked when it was not found", () => {
+    expect(labelSentence("customer_systems", true)).toContain("the code checked only that the quote is there");
+    const unverified = labelSentence("customer_systems", false) ?? "";
+    expect(unverified).toContain("the model's claim, and nothing checked it.");
+    expect(unverified).not.toContain("the quote is there");
   });
 });
 

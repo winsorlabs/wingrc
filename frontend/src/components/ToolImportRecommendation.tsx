@@ -130,7 +130,7 @@ export function RecommendationDetail({ match }: { match: RowMatch }) {
       ) : (
         <ul className="recommendation-citations">
           {row.citations.map((c, i) => {
-            const label = labelSentence(c.claimed_label);
+            const label = labelSentence(c.claimed_label, c.verified);
             return (
               <li key={i}>
                 <blockquote>{c.quote || "(no quote)"}</blockquote>

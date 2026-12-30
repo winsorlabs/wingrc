@@ -55,16 +55,18 @@ export function outcomeText(outcome: string): string {
 
 // The model's own label for what a quoted passage describes. The code
 // checks that the quote exists; nothing checks this label, so the screen
-// says whose claim it is.
+// says whose claim it is. Only a quote that was found is said to have
+// been checked.
 export const LABEL_TEXT: Record<string, string> = {
   customer_systems: "the customer's systems",
   vendor_platform: "the vendor's own platform",
 };
 
-export function labelSentence(label: string | null): string | null {
+export function labelSentence(label: string | null, verified: boolean): string | null {
   if (!label) return null;
   const about = LABEL_TEXT[label] ?? label;
-  return `The model says this passage is about ${about}. That is the model's claim; the code checked only that the quote is there.`;
+  const claim = `The model says this passage is about ${about}. That is the model's claim`;
+  return verified ? `${claim}; the code checked only that the quote is there.` : `${claim}, and nothing checked it.`;
 }
 
 export type RowMatch =
