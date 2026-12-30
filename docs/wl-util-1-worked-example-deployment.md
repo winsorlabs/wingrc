@@ -187,10 +187,29 @@ deploy/tls/renew.sh            # renews if due (inside 30 days)
 TLS_FORCE=1 deploy/tls/renew.sh  # renews regardless
 ```
 
-It prints two TXT records -- `_acme-challenge.dev` and
-`_acme-challenge.storage.dev` in the `wingrc.us` zone; their values are
-public by design, not credentials -- and waits up to an hour until every
-authoritative nameserver serves both. Then Let's Encrypt validates,
+**Once, before the first run:** set `TLS_DNS_ZONE_URL` in the live
+checkout's `.env` to the address of the `wingrc.us` zone's records page
+in DNSimple (open the zone, copy the address bar). The script prints it
+as the link to follow, and will not start without it or with an address
+that does not name `wingrc.us`. On 2026-12-30 the records went into
+`winsorlabs.us`, the other zone on the account, with the right zone's
+name on screen; follow the link, do not pick the zone from a list.
+
+It prints the link, then two TXT records -- `_acme-challenge.dev` and
+`_acme-challenge.storage.dev`, each as the name field's text and its
+content; the values are public by design, not credentials. Then it
+waits until every authoritative nameserver serves both, in two ways:
+
+- **A name no nameserver has at all (NXDOMAIN from each)** stops the run
+  after 5 minutes (`TLS_ABSENT_SECONDS`, default 300), saying so. That
+  is not propagation; it is almost always the wrong zone or the full
+  name typed into the name field. Fix the record and run it again: the
+  values are new each run.
+- **A name that exists but does not serve this value yet** is waited for
+  up to an hour (`TLS_WAIT_SECONDS`). A value left from an earlier run
+  looks like this, so check the content if it does not clear.
+
+Then Let's Encrypt validates,
 certbot writes the new certificate into the `wingrc_certs` volume, the
 script reloads nginx and fails unless both names are served with a new
 fingerprint. Delete the TXT records afterwards. Renew when the banner
