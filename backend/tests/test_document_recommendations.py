@@ -194,9 +194,9 @@ def test_check_verifies_against_the_named_document_and_keeps_no_text():
     ]
     assert out["sources"] == [
         {"id": "crm.pdf", "kind": "document", "sha256": "a" * 64, "chars": len(CRM),
-         "vendor_documentation": None},
+         "vendor_documentation": True},
         {"id": "baseline.pdf", "kind": "document", "sha256": "b" * 64, "chars": len(BASELINE),
-         "vendor_documentation": None},
+         "vendor_documentation": True},
     ]
     assert CRM not in json.dumps(out) and BASELINE not in json.dumps(out)
 
@@ -211,13 +211,14 @@ def test_check_records_which_pass_verified_and_fails_a_note_inside_a_quote():
     assert got == [("verified", "strict"), ("verified", "hyphens_dropped"), ("not_found", None)]
 
 
-def test_an_uploaded_document_is_not_counted_as_the_vendors():
-    """The upload does not say whose a document is, so none is counted as
-    vendor documentation (recommendations.py's docstring)."""
+def test_an_uploaded_document_is_counted_as_the_vendors():
+    """The screen is "Generate from vendor documents", and the upload does
+    not ask (recommendations.py's docstring)."""
     out = _checked([Citation("crm.pdf", "The customer reviews the alerts the console raises")])
     citation = out["entries"][0]["citations"][0]
     assert citation["outcome"] == "verified", "fixture must verify, or this test proves nothing"
-    assert citation["from_vendor_documentation"] is False
+    assert citation["from_vendor_documentation"] is True
+    assert [s["vendor_documentation"] for s in out["sources"]] == [True, True]
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +256,7 @@ def test_a_row_carries_what_was_recommended_and_what_was_found():
             "quote": GOOD.quote,
             "outcome": "verified",
             "claimed_label": "customer_systems",
-            "from_vendor_documentation": False,
+            "from_vendor_documentation": True,
             "matched_by": "strict",
         }],
         "held_back": [],
@@ -272,14 +273,18 @@ def test_h2_no_citation_or_none_found():
     ) == [["H2"], ["H2"]]
 
 
-def test_h5_holds_every_provider_satisfies_row_on_the_customers_systems():
-    """No uploaded document is counted as the vendor's, so H5 holds on each."""
+def test_h5_marks_provider_satisfies_on_the_customers_systems_with_no_verified_citation():
+    """An upload counts as the vendor's, so a verified citation from one
+    clears H5 and a fabricated one does not."""
+    fabricated = Citation("crm.pdf", "The vendor fully satisfies this control for the customer")
+    ps = {"classification": "provider_satisfies"}
     assert _held(
-        [{"control": "A", "classification": "provider_satisfies"},
-         {"control": "B", "classification": "provider_satisfies"}],
+        [{"control": c, **ps} for c in "ABCD"],
         [RawRecommendation("customer_system", None, (GOOD,)),
+         RawRecommendation("customer_system", None, (fabricated,)),
+         RawRecommendation("customer_system", None, ()),
          RawRecommendation("platform_only", None, (GOOD,))],
-    ) == [["H5"], []]
+    ) == [[], ["H2", "H5"], ["H2", "H5"], []]
 
 
 def test_h4_a_changed_classification_or_coverage_basis():
@@ -324,12 +329,15 @@ def test_h1_research_that_disagrees_or_that_the_document_disclaims():
     ) == [["H1"], [], ["H1"]]
 
 
-def test_h6_the_rows_own_text_reads_as_a_disclaim():
+def test_h6_the_rows_own_text_reads_as_a_disclaim_on_provider_satisfies_only():
+    note = "The customer is responsible for this control."
     assert _held(
-        [{"control": "A", "classification": "shared",
-          "note": "The customer is responsible for this control."}],
-        [RawRecommendation("customer_system", None, (GOOD,))],
-    ) == [["H6"]]
+        [{"control": "A", "classification": "provider_satisfies", "note": note},
+         {"control": "B", "classification": "provider_satisfies", "customer_action": note},
+         {"control": "C", "classification": "shared", "note": note},
+         {"control": "D", "classification": "shared", "customer_action": note}],
+        [RawRecommendation("customer_system", None, (GOOD,))] * 4,
+    ) == [["H6"], ["H6"], [], []]
 
 
 def test_h8_a_row_with_something_wrong_but_not_an_unanswered_coverage_basis():
@@ -389,7 +397,8 @@ def test_a_generate_with_no_checked_recommendation_has_no_rows():
 
 def test_public_gives_each_reason_its_sentence_and_no_matching_pass():
     rows = _rows(
-        [{"control": "A", "classification": "provider_satisfies"}],
+        [{"control": "A", "classification": "provider_satisfies",
+          "note": "The customer is responsible for this control."}],
         [RawRecommendation("customer_system", "Why.", (GOOD,))],
     )
     assert rows[0]["citations"][0]["matched_by"] == "strict", (
@@ -405,8 +414,8 @@ def test_public_gives_each_reason_its_sentence_and_no_matching_pass():
         "claimed_label": "customer_systems",
     }]
     assert out["held_back"] == [{
-        "code": "H5",
-        "reason": "Provider satisfies, on the customer's systems, with no verified citation "
-                  "from the vendor's documentation.",
+        "code": "H6",
+        "reason": "The row's own text reads as a disclaim, but the recommendation is "
+                  "provider satisfies.",
     }]
     assert "matched_by" not in json.dumps(recommendations.public(rec))

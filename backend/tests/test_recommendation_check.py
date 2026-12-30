@@ -382,9 +382,12 @@ def test_h5_provider_satisfies_on_customer_systems_needs_a_verified_vendor_citat
     assert held_back(_clean(citations=page)) == ()
 
 
-def test_h6_the_rows_own_text_reads_as_a_disclaim_while_crediting():
+def test_h6_reads_only_a_provider_satisfies_row():
+    """A shared row saying what the vendor does not do is what shared
+    means, so H6 is not read there (held_back's docstring)."""
     texts = ("The customer is responsible for configuring alert routing.", None)
     assert held_back(_clean(row_texts=texts)) == ("H6",)
+    assert held_back(_clean(recommended_classification="shared", row_texts=texts)) == ()
     assert "H6" not in held_back(
         _clean(
             recommended_classification="customer_owns",

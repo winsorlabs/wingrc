@@ -127,10 +127,6 @@ EMPTY = "empty"
 TOO_SHORT = "too_short"
 NOT_FOUND = "not_found"
 
-# Classifications that credit the vendor with coverage: the same pair
-# build_preview's disclaim check uses.
-_CREDITING = ("shared", "provider_satisfies")
-
 HELD_BACK_REASONS: dict[str, str] = {
     "H1": "Research and the CRM disagree on this row. The CRM's value stands.",
     "H2": "No source found: no citation, or none whose quote was found in its source.",
@@ -143,7 +139,10 @@ HELD_BACK_REASONS: dict[str, str] = {
         "Provider satisfies, on the customer's systems, with no verified citation "
         "from the vendor's documentation."
     ),
-    "H6": "The row's own text reads as a disclaim, but the recommendation credits the vendor.",
+    "H6": (
+        "The row's own text reads as a disclaim, but the recommendation is provider "
+        "satisfies."
+    ),
     "H8": "The row has a validation problem.",
 }
 
@@ -153,7 +152,9 @@ class Source:
     """One document or fetched page the run read, as extracted text.
 
     `vendor_documentation` is the caller's statement of who wrote it. H5
-    reads it. A customer's or MSP's own document is not the vendor's.
+    reads it. A customer's or MSP's own document is not the vendor's. The
+    generate counts every upload as the vendor's (recommendations.py says
+    why, and what would reopen that).
     """
 
     text: str
@@ -291,7 +292,7 @@ class RowFacts:
     """What `held_back` needs to know about one row. Each field is read
     by the reason named beside it."""
 
-    recommended_classification: str  # H4, H5, H6
+    recommended_classification: str  # H4, H5, H6 (provider_satisfies only)
     recommended_coverage_basis: str | None  # H3, H4, H5
     citations: tuple[CheckedCitation, ...]  # H2, H3, H5
     document_classification: str | None = None  # H1: the CRM's own value for this control
@@ -306,7 +307,16 @@ class RowFacts:
 def held_back(row: RowFacts) -> tuple[str, ...]:
     """Every reason in `HELD_BACK_REASONS` that holds this row back, in
     the list's order. Empty means the classification may be bulk-accepted.
-    A coverage basis never is, whatever this returns (section 5.4)."""
+    A coverage basis never is, whatever this returns (section 5.4).
+
+    H6 is a note on the row, not protection (Jarrod, 2026-12-30). It
+    reads `provider_satisfies` rows only, and `provider_satisfies` is
+    not bulk-acceptable for any row (T.3), so H6 is only ever on a row
+    that was already held. It is not read on a `shared` row, because
+    saying what the vendor does not do is what shared responsibility
+    reads like: on one CRM it marked 2 rows of 18 on one run and 15 on
+    the next. Test:
+    `test_h6_reads_only_a_provider_satisfies_row`."""
     verified = [c for c in row.citations if c.verified]
     cls, basis = row.recommended_classification, row.recommended_coverage_basis
     reasons = []
@@ -334,7 +344,7 @@ def held_back(row: RowFacts) -> tuple[str, ...]:
         and not any(c.from_vendor_documentation for c in verified)
     ):
         reasons.append("H5")
-    if cls in _CREDITING and _disclaims_coverage(*row.row_texts):
+    if cls == "provider_satisfies" and _disclaims_coverage(*row.row_texts):
         reasons.append("H6")
     if row.has_validation_problem:
         reasons.append("H8")

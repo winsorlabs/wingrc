@@ -30,12 +30,18 @@ path came first), or a row a person adds afterwards. Rows are matched to
 entries by their position in the document call's answer, which
 `merge_research` keeps and only appends to.
 
-**Whose documents they are is not known.** The upload does not say whether
-a document is the vendor's own or the MSP's baseline, so each source is
-recorded with `vendor_documentation: null` and counted as not the
-vendor's. H5 (provider satisfies, on the customer's systems, with no
-verified citation from vendor documentation) therefore holds on every such
-row until the upload asks. That errs toward a person reading the row.
+**An uploaded document is counted as the vendor's, and the upload does not
+ask** (Jarrod, 2026-12-30). The screen is "Generate from vendor
+documents", so that is the feature's own premise, and each source is
+recorded with `vendor_documentation: true`. H5 (provider satisfies, on the
+customer's systems, with no verified citation from vendor documentation)
+then marks a row that has no verified citation, where counting no upload
+as the vendor's left it on every such row. The guard is the same either
+way: `provider_satisfies` is not bulk-acceptable (T.3). Two things would
+bring the question back: `provider_satisfies` becoming bulk-acceptable
+under some condition, or people uploading a customer's own documents into
+this flow. Test: `test_an_uploaded_document_is_counted_as_the_vendors`
+(tests/test_document_recommendations.py).
 
 **H8 does not count an unanswered coverage basis.** The generate leaves
 every crediting row's coverage basis for a person, by design, so that
@@ -99,7 +105,7 @@ def check(
     Pure. Returns plain JSON, kept on the job until its result is
     assembled: `sources` without their text, and one entry per
     recommendation, in order."""
-    texts = {name: Source(text=text, vendor_documentation=False) for name, text in sources}
+    texts = {name: Source(text=text, vendor_documentation=True) for name, text in sources}
     return {
         "sources": [
             {
@@ -107,7 +113,7 @@ def check(
                 "kind": "document",
                 "sha256": hashes.get(name),
                 "chars": len(text),
-                "vendor_documentation": None,
+                "vendor_documentation": True,
             }
             for name, text in sources
         ],

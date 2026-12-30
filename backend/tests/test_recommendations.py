@@ -147,7 +147,7 @@ def test_a_generate_writes_its_recommendation_and_the_screen_reads_it_back(
     import hashlib
 
     assert rec.sources == [{
-        "id": "crm.pdf", "kind": "document", "chars": len(CRM), "vendor_documentation": None,
+        "id": "crm.pdf", "kind": "document", "chars": len(CRM), "vendor_documentation": True,
         "sha256": hashlib.sha256(_fake_pdf_bytes()).hexdigest(),
     }]
 
@@ -167,11 +167,8 @@ def test_a_generate_writes_its_recommendation_and_the_screen_reads_it_back(
             {"source": "crm.pdf", "quote": NOTED_QUOTE, "verified": False,
              "outcome": "not_found", "claimed_label": "customer_systems"},
         ],
-        "held_back": [{
-            "code": "H5",
-            "reason": "Provider satisfies, on the customer's systems, with no verified "
-                      "citation from the vendor's documentation.",
-        }],
+        # One verified citation from an upload, which counts as the vendor's.
+        "held_back": [],
     }]
 
     # The recommended coverage basis is in the record and not in the row.
@@ -234,7 +231,7 @@ def test_a_changed_value_is_held_back_against_the_tools_current_version(
         [_answer(cid, classification="provider_satisfies")], key="rec-existing",
     )
     r = admin_client.get(f"/admin/products/generate-jobs/{same['id']}/recommendation")
-    assert [h["code"] for h in r.json()["rows"][0]["held_back"]] == ["H5"]
+    assert [h["code"] for h in r.json()["rows"][0]["held_back"]] == []
 
 
 @pytest.mark.integration

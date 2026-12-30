@@ -20576,7 +20576,7 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
-**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: one real model call through the product's path (below), the wizard's column, and two things the replay showed that are Jarrod's to decide.
+**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: one real model call through the product's path (below) and the wizard's column. What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
 
 **What was built.**
 - **The prompt** (`importers/document.py`). Every entry also returns a
@@ -20620,18 +20620,32 @@ document.**
   600 s for the document call (the cap at the slowest rate measured,
   32,768 / 58 = 565 s).
 
-**Decisions made in the build, each Jarrod's to overrule.**
-- **No uploaded document is counted as the vendor's.** The upload does
-  not ask whose a document is, and an MSP's own baseline is a valid
-  upload. So H5 holds on every `provider_satisfies` row on the customer's
-  systems. With `provider_satisfies` never bulk-acceptable (T.3) that
-  changes no outcome, only which sentence the row shows. Asking at upload
-  is a question for the wizard slice.
-- **H8 does not count an unanswered coverage basis.** The generate leaves
-  it unset on every crediting row by design, so counting it would hold
-  back every such row of every generate.
-- **H4 does not read a coverage basis nobody chose:** the column's default
-  on a `customer_owns` row, or a recommendation with no basis.
+**Decisions (Jarrod, 2026-12-30, on what the build proposed).**
+- **An uploaded document is counted as the vendor's, and the upload
+  does not ask.** The build first counted none, because an MSP's own
+  baseline is a valid upload. That left H5 on every `provider_satisfies`
+  row on the customer's systems, and it contradicted the screen's own
+  name, "Generate from vendor documents". Now H5 marks such a row only
+  when it has no verified citation. The guard is the same either way:
+  `provider_satisfies` is never bulk-acceptable (T.3). **Two things
+  would bring the question back:** `provider_satisfies` becoming
+  bulk-acceptable under some condition, or people uploading customers'
+  own documents into this flow.
+- **H6 reads `provider_satisfies` rows only, and is a note on the row,
+  not protection.** See the table below for why. Since
+  `provider_satisfies` never bulk-accepts, H6 can only mark a row that
+  is already held: it says "this row's own text contradicts the
+  recommendation" and is not to be counted as a guard. That is how the
+  plan already treats the reasons about coverage basis (section 5.4).
+  On a `shared` row it is dropped: disclaim language is what shared
+  responsibility reads like, and 15 of 18 tells a reviewer nothing.
+- **H8 does not count an unanswered coverage basis** (confirmed as
+  built). The generate leaves it unset on every crediting row by design,
+  so counting it would put every row in the count and make it
+  meaningless, which is T.1's tint problem again.
+- **H4 does not read a coverage basis nobody chose** (confirmed as
+  built): the column's default on a `customer_owns` row, or a
+  recommendation with no basis.
 - **A row web research added has no recommendation.** A page call
   returns no recommendation fields yet; the documents path came first, as
   planned.
@@ -20671,8 +20685,9 @@ Jarrod's to mint and enter by prompt on the host. Until then the cap and
 the 600 s are confirmed on the streamed call the measurement made and on
 this code with a fake SDK, not on the two together.
 
-**Two things the replay showed, both about the held-back list and both
-for T.3.**
+**Two things the replay showed, both about the held-back list.** The
+table is H6 as first built, on every crediting row; it is why H6 was
+narrowed.
 
 | Run | Rows | Held back by H6 | Not held back |
 |---|---|---|---|
@@ -20687,9 +20702,8 @@ for T.3.**
   `shared` row's customer action often says what the vendor does not do,
   which is what shared means. One run of RocketCyber phrased it that way
   on 2 rows and the next on 15. As a hold on bulk accept it would decide
-  by phrasing. Whether H6 stays as written, narrows to
-  `provider_satisfies`, or reads only the vendor's side of the row is
-  Jarrod's.
+  by phrasing. Decided 2026-12-30: `provider_satisfies` rows only
+  (above).
 - **Every `provider_satisfies` the model recommended on these two CRMs
   came with `platform_only`** (1 on RocketCyber, 5 on each Datto run), so
   H5 fired on none. The combination H5 exists for did not occur in four
