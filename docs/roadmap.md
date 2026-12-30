@@ -20576,7 +20576,7 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
-**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: the wizard's column, and whether a second real call is run: the first arrived through the streamed path at 9,007 output tokens, under the 16,384 it was meant to pass (below). What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: the wizard's column, and whether 600 s stays given one call measured at 49 tokens a second (below). An answer of 19,921 output tokens has arrived through the streamed call. What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
 
 **What was built.**
 - **The prompt** (`importers/document.py`). Every entry also returns a
@@ -20720,8 +20720,8 @@ or `customer_owns` classification with a quote the code found.
   one run: the same document gave 21 and 30 rows on the draft prompt
   and 18 here.
 
-**The real model call through the product's path, and what it did not
-show.**
+**The real model calls: a generate through the worker, then a long
+answer through `run_completion`.**
 - **What ran:** the Datto RMM CRM (live's copy, hash matched), queued
   by calling `generate_jobs.enqueue` as the route does, since the bench
   has no user; the route itself was not exercised. The bench's worker
@@ -20738,8 +20738,23 @@ show.**
   needed. The product's prompt gave 18 rows where the draft gave up
   to 30. The cap and the 600 s are still confirmed on the
   measurement's streamed call and on this code with a fake SDK, not on
-  the two together. Whether to run a second call is Jarrod's; a larger
-  answer was not chased.
+  the two together, by this run.
+- **So a synthetic call asked for one directly (Jarrod's choice).**
+  Whether a response that size arrives through the streamed path is a
+  property of the call, not of the CRM. One call through
+  `run_completion` itself, at the document call's cap (32,768) and
+  timeout (600 s), asked for an 800-item list. **It returned: 19,921
+  output tokens, `end_turn`, 403.3 s**, 105,115 characters on 801
+  lines. An answer past 16,384 arrives through the product's streamed
+  call. It was not a generate: no document, no parse, no worker.
+- **That call ran at 49 tokens a second, slower than the 58 the 600 s
+  was sized from.** At 49 a full 32,768-token answer takes 663 s and
+  would be stopped by the limit. The Datto generate ran at 69. An
+  answer that fills the cap is about 64 rows, twice the largest seen,
+  so this is a margin that is thinner than stated, not a failure seen.
+  Whether 600 s stays is Jarrod's.
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched. The key is Jarrod's to revoke.
 
 **Two things the replay showed, both about the held-back list.** The
 table is H6 as first built, on every crediting row; it is why H6 was

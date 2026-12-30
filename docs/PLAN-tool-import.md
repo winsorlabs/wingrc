@@ -667,9 +667,12 @@ nearly every row is invalid.
       migration 0082) and its read route. The model call is streamed,
       with 32,768 output tokens and 600 s for the document call. Which
       pass verified a citation stays in the record and is not shown
-      (Jarrod). One real call ran through the product's path on
-      2026-12-30 and arrived at 9,007 output tokens, so an answer
-      past 16,384 is still unshown. Owed: the wizard's column.
+      (Jarrod). On 2026-12-30 a real generate ran through the
+      worker (9,007 output tokens), and a synthetic call through
+      `run_completion` returned 19,921 tokens in 403 s, so an
+      answer past 16,384 arrives. That call ran at 49 tokens a
+      second, under the 58 the 600 s was sized from. Owed: the
+      wizard's column.
     - **Decided 2026-12-30 (Jarrod):** an uploaded document is
       counted as the vendor's and the upload does not ask, so H5
       marks a `provider_satisfies` row on the customer's systems
