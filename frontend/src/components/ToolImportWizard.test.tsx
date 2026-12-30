@@ -760,6 +760,11 @@ function rowText(index: number): string {
 describe("ToolImportWizard — T.2: the recommendation column", () => {
   const newTool = () => makePreview({ product_is_new: true, control_changes: [] });
 
+  // An earlier test closes the legend and the browser remembers it. A
+  // closed legend has no lines, so "no Recommendation line" would pass
+  // without looking.
+  beforeEach(() => window.localStorage.clear());
+
   it("shows what was recommended beside the row, and puts none of it into the row", async () => {
     vi.mocked(api.getGenerateRecommendation).mockResolvedValue(makeRec([makeRecRow()]));
     await generate(newTool(), makeProduct(), [makeControlRow({ classification: "shared", coverage_basis: null })]);
@@ -841,7 +846,9 @@ describe("ToolImportWizard — T.2: the recommendation column", () => {
     await generate(newTool(), makeProduct(), [makeControlRow()]);
     await waitFor(() => expect(api.getGenerateRecommendation).toHaveBeenCalledWith("job-1"));
     expect(screen.queryByRole("columnheader", { name: "Recommendation" })).toBeNull();
-    expect(screen.getByRole("region", { name: "What each column asks" }).textContent).not.toContain("Recommendation");
+    const legend = screen.getByRole("region", { name: "What each column asks" }).textContent ?? "";
+    expect(legend, "the legend must be open, or this proves nothing").toContain("Which requirement this row is about.");
+    expect(legend).not.toContain("Recommendation");
   });
 
   it("says so when the recommendations could not be loaded, and shows no column", async () => {
