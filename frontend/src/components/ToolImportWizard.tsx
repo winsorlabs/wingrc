@@ -20,7 +20,14 @@ import {
   rowIsWrong,
 } from "../lib/baselineReview";
 import { isOpen } from "../lib/generateJob";
+import { heldBackRows, matchRow, type Recommendation } from "../lib/recommendation";
 import { GenerateJobPanel, useGenerateJobPolling } from "./GenerateJobPanel";
+import {
+  HELD_FILTER,
+  RecommendationCell,
+  RecommendationDetail,
+  RecommendationSummary,
+} from "./ToolImportRecommendation";
 import { ChangeDiff, ProblemsBanner, ReviewLegend } from "./ToolImportReview";
 import type {
   BaselineControlDraft,
@@ -239,6 +246,30 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   }
 
   useGenerateJobPolling(job, followJob, setError);
+
+  // What the loaded generate recommended (T.2). Read once per generate;
+  // null means it has none, and then the table has no such column. A draft
+  // that did not come from a generate (yaml, or an edit of the current
+  // mapping) never asks.
+  const [recommendation, setRecommendation] = useState<Recommendation | null>(null);
+  const [recommendationError, setRecommendationError] = useState<string | null>(null);
+  useEffect(() => {
+    setRecommendation(null);
+    setRecommendationError(null);
+    if (!draftJobId) return;
+    let stale = false;
+    api
+      .getGenerateRecommendation(draftJobId)
+      .then((rec) => {
+        if (!stale) setRecommendation(rec);
+      })
+      .catch((e) => {
+        if (!stale) setRecommendationError(e instanceof Error ? e.message : "request failed");
+      });
+    return () => {
+      stale = true;
+    };
+  }, [draftJobId]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -557,16 +588,24 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   const banner = bannerItems(preview?.row_problems ?? []);
   const disclaimRows = (preview?.disclaim_flags ?? []).map((f) => f.row_index);
 
+  const showRecommendations = mode === "documents" && recommendation !== null;
+  const heldRows = recommendation && draft ? heldBackRows(recommendation, draft.controls) : [];
+
+  // A held-back row opens by default too: those are the rows a person
+  // reads (PLAN-tool-import 5.1).
   function isRowOpen(rowIndex: number) {
     const chosen = openRows[rowIndex];
     if (chosen !== undefined) return chosen;
     return (
-      !!preview?.row_problems.some((p) => p.row_index === rowIndex) || !!disclaimFlag(rowIndex)
+      !!preview?.row_problems.some((p) => p.row_index === rowIndex) ||
+      !!disclaimFlag(rowIndex) ||
+      heldRows.includes(rowIndex)
     );
   }
 
   function rowShown(rowIndex: number) {
     if (!rowFilter) return true;
+    if (rowFilter === HELD_FILTER) return heldRows.includes(rowIndex);
     if (rowFilter === "_disclaim") return disclaimRows.includes(rowIndex);
     return !!banner.find((b) => b.kind === rowFilter)?.rows.includes(rowIndex);
   }
@@ -792,7 +831,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                 </div>
               </fieldset>
 
-              <ReviewLegend mode="documents" />
+              <ReviewLegend mode="documents" recommendations={showRecommendations} />
 
               {!preview.product_is_new && preview.control_changes.length > 0 && (
                 <details className="review-diff">
@@ -806,9 +845,25 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
               <ProblemsBanner
                 items={banner}
                 disclaimRows={disclaimRows}
-                filter={rowFilter}
+                filter={rowFilter === HELD_FILTER ? null : rowFilter}
                 onFilter={setRowFilter}
               />
+
+              {showRecommendations && recommendation && (
+                <RecommendationSummary
+                  rec={recommendation}
+                  shown={draft.controls.filter((r) => matchRow(recommendation, r).kind === "ok").length}
+                  heldRows={heldRows}
+                  filter={rowFilter}
+                  onFilter={setRowFilter}
+                />
+              )}
+              {recommendationError && (
+                <div className="form-error" role="alert">
+                  This generate's recommendations could not be loaded ({recommendationError}), so none are
+                  shown. The rows below are unaffected.
+                </div>
+              )}
 
               <div className="table-scroll" ref={tableScrollRef} onScroll={handleTableScroll}>
                 <table className="contacts-table control-row-table">
@@ -818,6 +873,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                       <th title={COLUMN_HELP.control}>Control</th>
                       <th title={COLUMN_HELP.responsible}>Who is responsible?</th>
                       <th title={COLUMN_HELP.systems}>On whose systems?</th>
+                      {showRecommendations && <th title={COLUMN_HELP.recommendation}>Recommendation</th>}
                       <th title={COLUMN_HELP.source}>Source</th>
                       <th title={COLUMN_HELP.covers}>Covers</th>
                       <th>Needs</th>
@@ -840,6 +896,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                       const rowClass = wrong ? "needs-decision" : disclaim ? "disclaim-flag-row" : undefined;
                       const controlIds = listText[`${idx}:control`] ?? row.control.join(", ");
                       const known = row.control.length === 1 ? preview.control_objectives?.[row.control[0]] : undefined;
+                      const recMatch = showRecommendations && recommendation ? matchRow(recommendation, row) : null;
                       return [
                         <tr key={`${idx}:row`} className={rowClass} data-row-index={idx}>
                           <td>
@@ -897,6 +954,15 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                               </select>
                             )}
                           </td>
+                          {recMatch && (
+                            <td>
+                              <RecommendationCell
+                                match={recMatch}
+                                classification={row.classification}
+                                coverageBasis={row.coverage_basis}
+                              />
+                            </td>
+                          )}
                           <td>
                             {row.source ? (
                               <a
@@ -928,7 +994,8 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                         open && (
                           <tr key={`${idx}:open`} className="row-expansion">
                             <td />
-                            <td colSpan={6}>
+                            <td colSpan={recMatch ? 7 : 6}>
+                              {recMatch && <RecommendationDetail match={recMatch} />}
                               {(problems.length > 0 || disclaim) && (
                                 <ul className="row-expansion-problems">
                                   {problems.map((p, i) => (
