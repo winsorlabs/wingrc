@@ -20765,8 +20765,15 @@ answer through `run_completion`.**
   `test_the_document_calls_limit_lets_an_answer_reach_the_output_cap`
   fails when one moves without the other. A call seen slower than 45
   means revisit the pair. 750 s was not itself run against a model.
+  **Benched at `4e29c11`** (`wingrc_verify_t2r` again, no key): the
+  suite with the test database, 2488 passed, 103 skipped, none failed,
+  which is the bench's own run of the written-out `[750, 120, 120]`;
+  and two mutations made in the container, each caught and restored:
+  the limit back at 600 with the cap unchanged (3 tests), and the cap
+  doubled with the limit unchanged (2 tests). The pair's test failed
+  on both. Torn down with no volumes added or removed.
 - **Teardown:** no volumes added or removed; live's five containers
-  untouched. The key is Jarrod's to revoke.
+  untouched. Jarrod revoked the key (2026-12-30, his word).
 
 **Two things the replay showed, both about the held-back list.** The
 table is H6 as first built, on every crediting row; it is why H6 was
