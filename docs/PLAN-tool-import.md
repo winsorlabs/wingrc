@@ -406,7 +406,8 @@ From the entry:
 - **H4. The recommendation changes an existing value** rather than
   filling an empty one.
 - **H5. `provider_satisfies` with `customer_system` without a verified
-  citation from vendor documentation.** This is the combination that
+  citation from vendor documentation.** An uploaded document counts
+  as vendor documentation (2026-12-30). This is the combination that
   activates coverage and writes `provider_satisfies` into the matrix.
   The asymmetry: `platform_only` wrongly recommended loses coverage,
   which is visible and recoverable; this direction claims coverage the
@@ -416,8 +417,11 @@ Proposed additions, each with its reason. Each is Jarrod's to accept
 (§9, question b):
 - **H6. The row's own text reads as a disclaim** (`baseline_import.
   _disclaims_coverage`, the existing check), while the recommended
-  classification credits coverage. The mechanism exists; this only
-  routes it.
+  classification is `provider_satisfies`. The mechanism exists; this
+  only routes it. **Narrowed from every crediting row on 2026-12-30,
+  and a note, not a guard:** `provider_satisfies` is never
+  bulk-acceptable, so H6 only marks a row already held. A `shared`
+  row's text says what the vendor does not do by its nature.
 - **H7 was removed on 2026-12-29, with `assists` itself** (Jarrod;
   `docs/roadmap.md`, "`coverage_basis = assists` is credited exactly
   like `customer_system`"). The number is not reused. As it stood:
@@ -651,6 +655,22 @@ nearly every row is invalid.
       seen through in a second pass recorded on the citation; a note
       the model adds inside a quote is never a gap, and is the
       prompt's to prevent (`recommendation_check`'s docstring).
+    - **The backend is built (2026-12-29):** the prompt, the
+      `baseline_recommendation` record (`recommendations.py`,
+      migration 0082) and its read route. The model call is streamed,
+      with 32,768 output tokens and 600 s for the document call. Which
+      pass verified a citation stays in the record and is not shown
+      (Jarrod). Owed: one real model call through the product's path,
+      and the wizard's column.
+    - **Decided 2026-12-30 (Jarrod):** an uploaded document is
+      counted as the vendor's and the upload does not ask, so H5
+      marks a `provider_satisfies` row on the customer's systems
+      only when it has no verified citation. H6 reads
+      `provider_satisfies` rows only and is a note on the row, not
+      a guard: as first built it held back 2 rows of 18 on one run
+      of a CRM and 15 on the next, following the wording of
+      `shared` rows (`docs/roadmap.md`, "T.2's backend", which
+      also says what would reopen the first).
 - **T.3. Bulk accept, with provenance on `baseline_control`.**
   - **`provider_satisfies` is never bulk-acceptable (Jarrod,
     2026-12-29).** Two runs of one CRM gave `provider_satisfies` and

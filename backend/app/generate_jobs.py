@@ -55,6 +55,10 @@ every snapshot taken while they exist, so each has a stated end:
   the generate finished: a working week to review it. Then the job is
   `expired`, and its result and any inputs are deleted. The result is the
   model's draft of a vendor mapping: no customer data, a few hundred KB.
+- **The recommendation record** (recommendations.py, since 2026-12-29)
+  is written when a generate succeeds and goes wherever its result goes:
+  deleted on discard, replacement and expiry, kept when the generate is
+  applied.
 - **A job nobody picks up** (queued, no worker running) fails after
   `QUEUE_LIMIT` (1 hour), saying a worker may not be running. Its inputs
   then follow the failed rule.
@@ -100,6 +104,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 
+from . import recommendations
 from .baseline import (
     BaselineEntry,
     BaselineSummary,
@@ -125,7 +130,12 @@ FAILED_KEEP = timedelta(days=3)
 RESULT_KEEP = timedelta(days=7)
 
 # Per model call, from live's measurements (connectors/ai.py says why).
-DOCUMENT_CALL_TIMEOUT = 300.0
+# The document call's was 300 s until it also returned a recommendation
+# per row (2026-12-29): that took 189 s for a 30-row CRM at 58 to 73
+# output tokens a second, and the output cap now allows about twice that
+# many rows (importers/document.py, _INGEST_MAX_TOKENS). 600 s is the cap
+# at the slowest rate seen: 32,768 / 58 = 565 s.
+DOCUMENT_CALL_TIMEOUT = 600.0
 PAGE_CALL_TIMEOUT = 120.0
 
 STEP_DOCUMENTS = "Reading the documents"
@@ -281,6 +291,7 @@ def enqueue(
         old.closed_at = now
         old.result = None
         old.partial = None
+    recommendations.delete_for_jobs(session, [old.id for old in replaced])
     return job, replaced
 
 
@@ -323,6 +334,7 @@ def discard(session: Session, job: BaselineGenerateJob) -> None:
     job.closed_at = datetime.now(UTC)
     job.result = None
     job.partial = None
+    recommendations.delete_for_jobs(session, [job.id])
 
 
 def retryable(job: BaselineGenerateJob) -> bool:
@@ -399,6 +411,7 @@ def take_inputs_for_apply(
     job.closed_at = datetime.now(UTC)
     job.result = None
     job.partial = None
+    recommendations.mark_applied(session, job.id, product_id)
     return docs
 
 
@@ -570,7 +583,12 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
         kind = job.kind
         product_key = job.product_key
 
+        import hashlib
+
+        started_by = job.started_by
+        product_id = job.product_id
         paths: list[str] = []
+        hashes: dict[str, str] = {}
         for spec in job.inputs or []:
             data = storage.get_bytes(spec["key"])
             if not data:
@@ -582,6 +600,7 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
             with open(path, "wb") as fh:
                 fh.write(data)
             paths.append(path)
+            hashes[spec["name"]] = hashlib.sha256(data).hexdigest()
 
         pages: list[tuple[str, str, str]] = []  # (document id, url, text)
         if kind == "documents_with_research":
@@ -605,14 +624,14 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
         ai_provider = (provider_factory or get_ai_provider)(session)
         session.commit()  # nothing is held while the model works
 
-        from .importers.document import ingest_document
+        from .importers.document import ingest_document_with_recommendations
         from .importers.research import ingest_web_page
 
         if "primary" not in partial:
             _check_cancel(job_id)
             step = STEP_DOCUMENTS
             _update(job_id, step_label=step)
-            entry = ingest_document(
+            ingested = ingest_document_with_recommendations(
                 *paths,
                 product_key=product_key,
                 ai_provider=ai_provider,
@@ -621,7 +640,12 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
                 framework=params.get("framework", "NIST 800-171 Rev 2 / CMMC L2"),
                 timeout=DOCUMENT_CALL_TIMEOUT,
             )
-            partial["primary"] = entry_to_json(entry)
+            partial["primary"] = entry_to_json(ingested.entry)
+            # Checked now, while the documents' text is in hand, and kept
+            # with the call's answer so a resumed job does not check again.
+            partial["recommendation"] = recommendations.check(
+                ingested.recommendations, ingested.sources, hashes
+            )
             _update(job_id, partial=partial, steps_done=1)
 
         # Keyed by the research document's id: what one page call returned.
@@ -640,7 +664,10 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
 
         step = "Checking the result"
         _update(job_id, step_label=step)
-        result = _assemble(
+        # A job whose document call finished before 2026-12-29 has no
+        # checked recommendation, and gets no record.
+        checked = partial.get("recommendation")
+        result, recommended_rows = _assemble(
             session,
             primary=entry_from_json(partial["primary"]),
             web_entries=[control_from_json(c) for k, _u, _b in pages for c in done_pages[k]],
@@ -649,18 +676,25 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
             identity=ai_provider.identity,
             elapsed=time.monotonic() - started,
             with_research=bool(pages),
+            checked=checked,
         )
         # The assembly only read; end its transaction before the result is
         # recorded, so nothing this session holds outlives the write.
         session.commit()
-        _update(
+        _succeed(
             job_id,
-            status="succeeded",
-            result=result,
-            finished_at=datetime.now(UTC),
-            step_label=None,
-            error=None,
-            failed_step=None,
+            result,
+            None
+            if checked is None
+            else {
+                "product_key": product_key,
+                "product_id": product_id,
+                "route": kind,
+                "model": ai_provider.identity,
+                "run_by": started_by,
+                "sources": checked["sources"],
+                "rows": recommended_rows,
+            },
         )
         if kind == "documents_with_research":
             _close_inputs(job_id, storage)
@@ -696,6 +730,32 @@ def _run(job_id: uuid.UUID, storage, provider_factory) -> dict:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _succeed(job_id: uuid.UUID, result: dict, recommendation: dict | None) -> None:
+    """The result and its recommendation record, in one transaction: a
+    succeeded generate has both or, for a job from before the record
+    existed, neither."""
+    session = SessionLocal()
+    try:
+        if recommendation is not None:
+            recommendations.record(session, job_id=job_id, **recommendation)
+            session.flush()
+        session.execute(
+            update(BaselineGenerateJob)
+            .where(BaselineGenerateJob.id == job_id)
+            .values(
+                status="succeeded",
+                result=result,
+                finished_at=datetime.now(UTC),
+                step_label=None,
+                error=None,
+                failed_step=None,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
 def _record_failure(job_id: uuid.UUID, step: str | None, error: str) -> None:
     _update(
         job_id,
@@ -726,9 +786,12 @@ def _assemble(
     identity: str,
     elapsed: float,
     with_research: bool,
-) -> dict[str, Any]:
+    checked: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The preview a person reviews: what the routes returned before this
-    slice, built the same way (routers/admin_products.py's helpers)."""
+    slice, built the same way (routers/admin_products.py's helpers). And
+    the recommendation's rows with their held-back reasons, which need the
+    preview (recommendations.py). Reads only."""
     from .baseline import to_yaml_dict
     from .baseline_import import build_preview
     from .importers.research import merge_research
@@ -774,7 +837,20 @@ def _assemble(
         controls=ap._control_rows_out(preview.control_rows),
         research=research,
     )
-    return out.model_dump(mode="json")
+    research_said: dict[str, list[str]] = {}
+    for web in web_entries:
+        ids = web.control if isinstance(web.control, list) else [web.control]
+        for cid in ids:
+            research_said.setdefault(cid, []).append(web.classification.value)
+    recommended_rows = recommendations.build_rows(
+        controls=data_dict.get("controls") or [],
+        checked=checked,
+        existing=recommendations.existing_values(session, preview.product_key),
+        research=research_said,
+        conflict_rows={f.row_index for f in extra_flags},
+        problem_rows=recommendations.h8_rows(preview.row_problems),
+    )
+    return out.model_dump(mode="json"), recommended_rows
 
 
 # ---------------------------------------------------------------------------
@@ -819,6 +895,7 @@ def expire(session: Session, storage=None, *, now: datetime | None = None) -> di
             job.closed_at = now
             job.result = None
             job.partial = None
+            recommendations.delete_for_jobs(session, [job.id])
             counts[key] += 1
     session.commit()
 

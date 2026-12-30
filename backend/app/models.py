@@ -2244,6 +2244,57 @@ class BaselineGenerateJob(Base):
     )
 
 
+class BaselineRecommendation(Base):
+    """What one generate recommended, row by row, with what the code
+    found when it checked (recommendations.py, migration 0082; Tool Import
+    T.2, docs/PLAN-tool-import.md section 5.6). Written once by the worker
+    when its generate succeeds, and never edited: a new generate writes a
+    new record.
+
+    It is a record of a recommendation, not a decision. Nothing reads it
+    to set a `baseline_control`, a control state or a score; applying a
+    mapping is still a person choosing each row's values (accepting from
+    it is T.3).
+
+    Deployment-wide like the job it belongs to: no org_id and no RLS.
+    How long it lives is recommendations.py's docstring: it goes with its
+    generate's result, unless that generate was applied.
+    """
+
+    __tablename__ = "baseline_recommendation"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    generate_job_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("baseline_generate_job.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    product_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("product.id", ondelete="SET NULL"), nullable=True
+    )
+    # The generate's kind: documents | documents_with_research
+    route: Mapped[str] = mapped_column(String(40), nullable=False)
+    # "provider:model", as the provider gave it (AIProvider.identity).
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    # Who started the generate, by id: no foreign key, like audit_log.actor.
+    run_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    # [{"id", "kind", "sha256", "chars", "vendor_documentation"}]: what the
+    # run read. Never the text.
+    sources: Mapped[list] = mapped_column(JSONB, nullable=False)
+    # One entry per row the model recommended for (recommendations.py
+    # says what each holds). A row with no entry had no recommendation.
+    rows: Mapped[list] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    # Set when the generate it belongs to was applied.
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class SprsSubmission(Base):
     """Record of a human action in SPRS (the DoD's own scoring system) --
     what was actually FILED, never to be confused with what

@@ -60,7 +60,7 @@ def test_the_lifetimes_and_timeouts_are_written_out():
     assert generate_jobs.QUEUE_LIMIT == timedelta(hours=1)
     assert generate_jobs.FAILED_KEEP == timedelta(days=3)
     assert generate_jobs.RESULT_KEEP == timedelta(days=7)
-    assert generate_jobs.DOCUMENT_CALL_TIMEOUT == 300
+    assert generate_jobs.DOCUMENT_CALL_TIMEOUT == 600
     assert generate_jobs.PAGE_CALL_TIMEOUT == 120
 
 
@@ -378,7 +378,7 @@ def test_a_failure_names_its_step_and_retry_resumes_without_paying_twice(
     assert job["failed_step"] == "Web page 2 of 2"
     assert "529" in job["error"]
     assert job["steps_done"] == 2 and job["retryable"] and job["inputs_kept"]
-    assert provider.timeouts == [300, 120, 120]
+    assert provider.timeouts == [600, 120, 120]
 
     r = admin_client.post(f"/admin/products/generate-jobs/{job_id}/retry")
     assert r.status_code == 200 and r.json()["status"] == "queued"

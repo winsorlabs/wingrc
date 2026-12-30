@@ -20416,7 +20416,7 @@ generate body is shown to need none (`tests/generate_job_support.py`).
   Not yet run: a real model call through the worker. The bench used a
   fake Messages API.
 
-### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02
+### The Tool Import wizard: each row a decision a person can make -- planned 2026-11-18 (`docs/PLAN-tool-import.md`), T.1 built 2026-11-19, T.2's checks 2026-12-02, T.2's backend 2026-12-29
 
 **T.2's first bench step, measured (2026-12-29): the recommendation fields make the document call about 2.4 times larger, and the model's own batching decides how close a tool comes to the cap.** Six calls on a throwaway bench (`wingrc_verify_t2m`, built from `9a63259`), with a key Jarrod minted for it, to be revoked once the bench was gone. Nothing here is built into the product.
 
@@ -20475,6 +20475,8 @@ the call the product makes.
 - **So T.2 confirms it on `run_completion` itself,** with a real call
   that writes more than 16,384 tokens, or it moves the product's call to
   streaming and measures that.
+- **2026-12-29: the call was moved to streaming** ("T.2's backend",
+  below). A real call through it is still owed.
 
 **Citations: the check works, and how much it finds depends on the
 document.**
@@ -20574,9 +20576,141 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
-**Still open for T.2:** the prompt's sentence that a quote is copied
-characters with nothing added inside it, naming the bracketed-objective
-case; and how the screen shows a citation verified by the second pass.
+**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: one real model call through the product's path (below) and the wizard's column. What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+
+**What was built.**
+- **The prompt** (`importers/document.py`). Every entry also returns a
+  coverage basis, one or two sentences of reasoning, and citations. The
+  rules for a quote are written for the check that reads it: copied
+  character for character, nothing of the model's own inside it, and the
+  bracketed-objective case named as the thing not to do. A quote with
+  nothing to support it is an empty list. The prompt will not be
+  perfect; the check fails what slips through.
+- **A recommended coverage basis never reaches the row.** It comes back
+  beside the entry, and the row's own coverage basis stays unset for a
+  person.
+- **The record** (`recommendations.py`, migration 0082,
+  `baseline_recommendation`). One per generate that succeeds: the model,
+  who ran it, each document by hash and length (never its text), and per
+  row the recommended values, the reasoning, each citation with what the
+  check found, and the held-back reasons. It is written in the
+  transaction that marks the generate succeeded. It goes wherever the
+  generate's result goes (deleted on discard, replacement and expiry),
+  and is kept when the generate is applied.
+- **The route:** `GET /admin/products/generate-jobs/{id}/recommendation`.
+- **Which pass verified a citation is in the record and not on the
+  screen (Jarrod, 2026-12-29).** A reviewer is deciding whether the
+  vendor's documentation supports the claim. Which comparison matched is
+  a fact about the matcher, there is nothing they would do differently
+  knowing it, and a note nobody can act on makes the notes that matter
+  cheaper (T.1's lesson). The record keeps it for whoever later asks
+  whether seeing through hyphens was sound. If a count is ever wanted it
+  is an aggregate where an engineer looks, never a reviewer's row. None
+  is built.
+- **The model call is streamed, and that settles "Before either setting
+  is relied on" above by its second option.** `run_completion` now
+  streams every call and collects the text, so the product makes the
+  call the measurement made. Three things follow, each with a test: the
+  timeout is a limit on the whole call (the SDK's bounds each read); a
+  refusal is retried only before any text has arrived; an answer cut off
+  at the output limit fails saying so, where it used to be returned and
+  fail as bad JSON.
+- **The settings:** output cap 32,768 (about 64 rows at 500 tokens a
+  row; required, since Datto RMM's 30 rows took 84% of the old cap) and
+  600 s for the document call (the cap at the slowest rate measured,
+  32,768 / 58 = 565 s).
+
+**Decisions (Jarrod, 2026-12-30, on what the build proposed).**
+- **An uploaded document is counted as the vendor's, and the upload
+  does not ask.** The build first counted none, because an MSP's own
+  baseline is a valid upload. That left H5 on every `provider_satisfies`
+  row on the customer's systems, and it contradicted the screen's own
+  name, "Generate from vendor documents". Now H5 marks such a row only
+  when it has no verified citation. The guard is the same either way:
+  `provider_satisfies` is never bulk-acceptable (T.3). **Two things
+  would bring the question back:** `provider_satisfies` becoming
+  bulk-acceptable under some condition, or people uploading customers'
+  own documents into this flow.
+- **H6 reads `provider_satisfies` rows only, and is a note on the row,
+  not protection.** See the table below for why. Since
+  `provider_satisfies` never bulk-accepts, H6 can only mark a row that
+  is already held: it says "this row's own text contradicts the
+  recommendation" and is not to be counted as a guard. That is how the
+  plan already treats the reasons about coverage basis (section 5.4).
+  On a `shared` row it is dropped: disclaim language is what shared
+  responsibility reads like, and 15 of 18 tells a reviewer nothing.
+- **H8 does not count an unanswered coverage basis** (confirmed as
+  built). The generate leaves it unset on every crediting row by design,
+  so counting it would put every row in the count and make it
+  meaningless, which is T.1's tint problem again.
+- **H4 does not read a coverage basis nobody chose** (confirmed as
+  built): the column's default on a `customer_owns` row, or a
+  recommendation with no basis.
+- **A row web research added has no recommendation.** A page call
+  returns no recommendation fields yet; the documents path came first, as
+  planned.
+
+**Bench (wl-util-1, `wingrc_verify_t2`, at `8371eed`).**
+- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2486
+  passed, 103 skipped, **1 failed**. The failure was a written-out
+  number in an existing test (`provider.timeouts == [300, 120, 120]`,
+  now 600). It is corrected in the next commit and was not re-run on
+  the bench; CI's `integration` job is where it is shown passing. ruff
+  clean.
+- **Thirteen mutations, made inside the container and restored, each
+  caught by a test that names it:** the recommended basis written into
+  the row; the screen told which pass matched; a succeeding generate
+  rewriting baseline rows; discard, the sweep and a replacement each
+  keeping the record; apply not marking it; H8 counting an unanswered
+  basis; H4 reading the default basis; a quote checked against every
+  document rather than the one it names; no whole-call limit; a refusal
+  retried mid-stream; a cut-off answer returned.
+- **Migration 0082** down and up again; the table has no row security,
+  and the app role can read and write it.
+- **The streamed call against Anthropic with a made-up key** was refused
+  as 401 and reported in the product's words. That shows the streamed
+  path reaches Anthropic and reports a refusal. It does not show a long
+  answer arriving.
+- **The six saved responses through the product's own parse, check and
+  held-back computation,** no model call. Citations agree with the
+  earlier replay count for count (71+1, 78+2, 40+4 with 20 not found,
+  70+6).
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched.
+
+**Not done: a real model call through the product's path.** Every part
+of it has run except a real answer longer than 16,384 tokens arriving
+through `run_completion` in a worker's generate. It needs a key, which is
+Jarrod's to mint and enter by prompt on the host. Until then the cap and
+the 600 s are confirmed on the streamed call the measurement made and on
+this code with a fake SDK, not on the two together.
+
+**Two things the replay showed, both about the held-back list.** The
+table is H6 as first built, on every crediting row; it is why H6 was
+narrowed.
+
+| Run | Rows | Held back by H6 | Not held back |
+|---|---|---|---|
+| RocketCyber 1 | 18 | 2 | 16 |
+| RocketCyber 2 | 18 | 15 | 3 |
+| Datto RMM 1 | 21 | 14 | 5 |
+| Datto RMM 2 | 30 | 5 | 25 |
+
+- **H6 swings with the model's wording, not with the document.** H6 is
+  the existing disclaim phrase match (`_DISCLAIM_PHRASES`: "does not
+  provide", "does not enforce" and the like) on a row's own text. A
+  `shared` row's customer action often says what the vendor does not do,
+  which is what shared means. One run of RocketCyber phrased it that way
+  on 2 rows and the next on 15. As a hold on bulk accept it would decide
+  by phrasing. Decided 2026-12-30: `provider_satisfies` rows only
+  (above).
+- **Every `provider_satisfies` the model recommended on these two CRMs
+  came with `platform_only`** (1 on RocketCyber, 5 on each Datto run), so
+  H5 fired on none. The combination H5 exists for did not occur in four
+  runs. That is an observation, not a reason to drop it.
+
+**Walk:** none yet. No screen reads the record. The wizard's column is
+the next slice, and its walk covers this.
 
 **Run-to-run disagreement on one CRM: evidence, not a caveat.** The same
 RocketCyber document, the same prompt, two runs:
