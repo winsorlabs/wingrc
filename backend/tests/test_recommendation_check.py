@@ -382,12 +382,24 @@ def test_h5_provider_satisfies_on_customer_systems_needs_a_verified_vendor_citat
     assert held_back(_clean(citations=page)) == ()
 
 
-def test_h6_reads_only_a_provider_satisfies_row():
-    """A shared row saying what the vendor does not do is what shared
-    means, so H6 is not read there (held_back's docstring)."""
+def test_h6_reads_a_denial_on_every_crediting_row_and_a_customers_duty_on_provider_satisfies_only():
+    """A shared row giving the customer a duty is what shared means, so
+    H6 is not read there. A shared row whose text says the vendor does
+    not do the thing is held back: shared is bulk-acceptable, so there H6
+    is the guard (held_back's docstring)."""
     texts = ("The customer is responsible for configuring alert routing.", None)
     assert held_back(_clean(row_texts=texts)) == ("H6",)
     assert held_back(_clean(recommended_classification="shared", row_texts=texts)) == ()
+    denial = ("Kaseya explicitly states it does not implement or enforce this.", None)
+    assert held_back(_clean(row_texts=denial)) == ("H6",)
+    assert held_back(_clean(recommended_classification="shared", row_texts=denial)) == ("H6",)
+    assert "H6" not in held_back(
+        _clean(
+            recommended_classification="customer_owns",
+            recommended_coverage_basis=None,
+            row_texts=denial,
+        )
+    )
     assert "H6" not in held_back(
         _clean(
             recommended_classification="customer_owns",

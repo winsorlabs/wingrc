@@ -20794,8 +20794,9 @@ document.**
     closed row said only *CRM disclaims this*; its sentence is in the
     expansion. Jarrod's answer (2026-12-31) was not to add the sentence
     but to fix the marker first: next bullet.
-- **The disclaim marker reads `provider_satisfies` rows only, and says
-  what it read (Jarrod, 2026-12-31; branch `t1-disclaim-marker`).** The
+- **The disclaim marker reads phrases by what they mean, and says what
+  it read (Jarrod, 2026-12-31; branches `t1-disclaim-marker` and
+  `t1-marker-by-meaning`).** The
   marker is `preview.disclaim_flags` (`baseline_import.build_preview`),
   the same phrase check H6 used. H6 was narrowed on 2026-12-30 and the
   marker was not. Measured before the change, on the six saved answers
@@ -20814,23 +20815,62 @@ document.**
   - **The swing is one phrase.** "customer must" marked 15 rows of one
     RocketCyber answer and 14 of one Datto RMM answer, and none in the
     other four. Same documents, different wording by the model.
-  - **The cost, measured and accepted:** after the change the marker
-    shows on no row of any of the six. That includes the case the check
-    was written for (2026-09-16): a `shared` row whose text says the
-    vendor "does not implement" the control. One such row is in three of
-    the six answers (all RocketCyber), and it is no longer marked. A row marked `shared`
-    that should be `customer_owns` loses this hint.
-    `test_disclaim_flag_no_longer_marks_the_real_wording_on_a_shared_row`
-    holds the decision.
+  - **Narrowing by classification was wrong, and lasted one PR (#173).**
+    After it the marker showed on no row of any of the six, including
+    the case the check was written for (2026-09-16): a `shared` row
+    whose text says the vendor "does not implement" the control, in
+    three of the six. Jarrod, on the measurement: his call, and wrong.
+    #173 merged and was never deployed.
+  - **Split by what a phrase means instead (Jarrod, 2026-12-31; branch
+    `t1-marker-by-meaning`).** Text in which the vendor denies it (does
+    not implement, not provided by, ...) is read on `shared` and
+    `provider_satisfies` rows. Text giving the customer a duty (customer
+    must, customer-managed, ...) is read on `provider_satisfies` rows
+    only. 22 phrases and 7; `baseline_import.own_text_disagrees` is the
+    one reader, and `tests/test_disclaim_phrases.py` writes both groups
+    out. Each phrase was placed by its meaning, not by what the six
+    answers do with it.
+  - **H6 reads the same split, which partly reverses 2026-12-30.** On a
+    `provider_satisfies` row H6 is still a note. On a `shared` row it is
+    now a guard: `shared` is bulk-acceptable (T.3), and a `shared` row
+    whose text denies the vendor does it is held back.
+  - **The six answers under the split** (the "Marked after" column above
+    is #173's rule; this is what is deployed):
+
+    | Saved answer | Rows | Marked, and held back by H6 | The "does not implement" row |
+    |---|---|---|---|
+    | RocketCyber, base, 17:18 | 18 | 2 | caught (AC.L2-3.1.8) |
+    | RocketCyber, base, 17:21 | 18 | 1 | caught (AC.L2-3.1.8) |
+    | RocketCyber, rec, 17:20 | 18 | 1 | caught (AC.L2-3.1.8) |
+    | RocketCyber, rec, 17:24 | 18 | 1 | not in this answer |
+    | Datto RMM, rec, 18:08 | 21 | 0 | not in this answer |
+    | Datto RMM, rec, 18:11 | 30 | 1 | not in this answer |
+
+    Every marked row is `shared`. The others are CM.L2-3.4.2, "does not
+    manage or enforce the customer's chosen configurations", in three
+    answers. The base answers have no recommendation, so H6 applies to
+    the four rec answers only.
+  - **Tuned on these six, so they are not the test.** The independent
+    one is the generate of Jarrod's T.2 walk; its count goes here.
+  - **Ambiguous phrases, placed by their usual reading** (the note above
+    `_DENIAL_PHRASES` in `baseline_import.py` is the list): the "does
+    not ..." and "cannot ..." phrases have no subject, so "the customer
+    does not manage" reads as the vendor's denial; the "not ... by"
+    phrases do not say by whom; "outside the scope of" does not say of
+    what; "not the responsibility of" does not say whose, and is with
+    the duties as the narrower reading; "customer's own" names where
+    something is, not a duty, and is with the duties because it denies
+    nothing.
   - **Not changed:** `_disclaims_coverage` and its phrases, and the
     research merge, which still reads every row: a web page never
     overrides a row whose text disclaims, `shared` included.
   - **The words.** The check reads the row's own text, which after a
     generate the model wrote, so *CRM disclaims this* claimed a source
     nobody read. The closed row now says *Check: its own text says the
-    vendor doesn't cover this*, and the sentence in the expansion says
-    the check read the row's text and not the vendor's document. The
-    banner's count is reworded the same way.
+    vendor doesn't cover this*, or for a customer's duty *Check: its own
+    text says the customer has to do this*, and the sentence in the
+    expansion says the check read the row's text and not the vendor's
+    document. The banner counts each in the same words.
   - **Found while rewording:** the research merge's flag (a web page's
     proposal that was not added) reached the screen through the same
     list and so carried the same marker. A flag now says which check
@@ -20903,6 +20943,12 @@ document.**
   plan already treats the reasons about coverage basis (section 5.4).
   On a `shared` row it is dropped: disclaim language is what shared
   responsibility reads like, and 15 of 18 tells a reviewer nothing.
+  **Partly reversed on 2026-12-31 (Jarrod):** the 15 were one phrase,
+  "customer must". H6 now reads phrases by what they mean. A denial by
+  the vendor is read on `shared` rows too, and there H6 is a guard,
+  because `shared` is bulk-acceptable. A customer's duty is still read
+  on `provider_satisfies` rows only ("The disclaim marker reads phrases
+  by what they mean", above).
 - **H8 does not count an unanswered coverage basis** (confirmed as
   built). The generate leaves it unset on every crediting row by design,
   so counting it would put every row in the count and make it

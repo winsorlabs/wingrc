@@ -543,6 +543,11 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
           },
           {
             row_index: 0,
+            kind: "own_text_duty",
+            message: "This row's own text says the customer has to do this, but the row says the provider satisfies it.",
+          },
+          {
+            row_index: 0,
             kind: "research_conflict",
             message: "Web research at https://docs.vendor.com/sso suggests 'shared' coverage; the web proposal was NOT added.",
           },
@@ -581,14 +586,21 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
     // The banner counts each kind apart, in its own words, and filters by it.
     expect(
       screen.getByRole("button", {
-        name: "1 row says the provider satisfies a control, with text of its own saying the vendor doesn't cover it (a nudge, not a block)",
+        name: "1 row credits the vendor for a control, with text of its own saying the vendor doesn't cover it (a nudge, not a block)",
+      })
+    ).toBeTruthy();
+    expect(screen.getByText("Check: its own text says the customer has to do this")).toBeTruthy();
+    expect(
+      screen.getByRole("button", {
+        name: "1 row says the provider satisfies a control, with text of its own saying the customer has to do it (a nudge, not a block)",
       })
     ).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "1 row had a web page's proposal left out (a nudge, not a block)" })
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Open row AC.L2-3.1.1/ }));
-    expect(screen.getByText(/the row says the provider satisfies it/)).toBeTruthy();
+    expect(screen.getByText(/says the vendor doesn't cover this, but the row says/)).toBeTruthy();
+    expect(screen.getByText(/says the customer has to do this, but the row says/)).toBeTruthy();
     expect(screen.getByText(/the web proposal was NOT added/)).toBeTruthy();
     // No coverage_basis problem here (it's set), no row_problems at all --
     // an advisory-only flag must never block Apply.

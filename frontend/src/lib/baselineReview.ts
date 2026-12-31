@@ -34,8 +34,11 @@ export const COLUMN_HELP = {
 } as const;
 
 // The advisory flags (baseline_import.DisclaimFlag), by which check raised
-// them. Each says what was read. "own_text" read the row's own text, which
-// after a generate the model wrote, so it never says the CRM said so.
+// them. Each says what was read. "own_text" and "own_text_duty" read the
+// row's own text, which after a generate the model wrote, so neither says
+// the CRM said so. The first is text denying the vendor covers the control,
+// on any row that credits the vendor; the second is text giving the
+// customer the duty, on a Provider satisfies row.
 export const FLAG_FILTER_PREFIX = "_flag:";
 
 export function flagKind(kind: string | undefined): string {
@@ -46,6 +49,8 @@ export function flagMarker(kind: string | undefined): string {
   switch (flagKind(kind)) {
     case "own_text":
       return "Check: its own text says the vendor doesn't cover this";
+    case "own_text_duty":
+      return "Check: its own text says the customer has to do this";
     case "research_conflict":
       return "Check: a web page's proposal was not added";
     default:
@@ -58,7 +63,9 @@ export function flagBannerText(kind: string, n: number): string {
   const nudge = "(a nudge, not a block)";
   switch (kind) {
     case "own_text":
-      return `${rows} ${n === 1 ? "says" : "say"} the provider satisfies a control, with text of ${n === 1 ? "its" : "their"} own saying the vendor doesn't cover it ${nudge}`;
+      return `${rows} ${n === 1 ? "credits" : "credit"} the vendor for a control, with text of ${n === 1 ? "its" : "their"} own saying the vendor doesn't cover it ${nudge}`;
+    case "own_text_duty":
+      return `${rows} ${n === 1 ? "says" : "say"} the provider satisfies a control, with text of ${n === 1 ? "its" : "their"} own saying the customer has to do it ${nudge}`;
     case "research_conflict":
       return `${rows} had a web page's proposal left out ${nudge}`;
     default:

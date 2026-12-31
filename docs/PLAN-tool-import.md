@@ -439,6 +439,12 @@ Proposed additions, each with its reason. Each is Jarrod's to accept
   and a note, not a guard:** `provider_satisfies` is never
   bulk-acceptable, so H6 only marks a row already held. A `shared`
   row's text says what the vendor does not do by its nature.
+  **Partly reversed on 2026-12-31 (Jarrod): read by what a phrase
+  means.** Text in which the vendor denies doing it holds back a
+  `shared` row as well, and there H6 is a guard, since `shared` is
+  bulk-acceptable. Text giving the customer a duty is read on
+  `provider_satisfies` rows only, where H6 stays a note
+  (`baseline_import.own_text_disagrees`).
 - **H7 was removed on 2026-12-29, with `assists` itself** (Jarrod;
   `docs/roadmap.md`, "`coverage_basis = assists` is credited exactly
   like `customer_system`"). The number is not reused. As it stood:
@@ -523,8 +529,8 @@ in the slice that adds it (CLAUDE.md).
 From §0. Today each invalid row prints its full validation message, and
 nearly every row is invalid.
 - **One banner above the table** gives the counts in words, each a
-  filter: "12 rows need *On whose systems?* answered · 2 rows say the
-  provider satisfies a control, with text of their own saying the vendor
+  filter: "12 rows need *On whose systems?* answered · 2 rows credit the
+  vendor for a control, with text of their own saying the vendor
   doesn't cover it · 1 row has an unknown control". The
   backend's `controls[N].field` messages never reach the screen as text.
 - **Each affected row carries a short marker** in the front row, naming
@@ -539,11 +545,13 @@ nearly every row is invalid.
 - **Apply stays refused** while anything is undecided or wrong, as now.
   The banner says what stands between the person and Apply.
 - A disclaim flag stays advisory, as now (`disclaimFlags`), and is never
-  counted as blocking. Since 2026-12-31 it is raised on
-  `provider_satisfies` rows only, as H6 is, and its words say what was
-  read: the row's own text, never "the CRM" (`docs/roadmap.md`, "The
-  disclaim marker reads `provider_satisfies` rows only"). The research
-  merge's flag is a second kind with its own words and count.
+  counted as blocking. Since 2026-12-31 it reads phrases by what they
+  mean, as H6 does: a denial by the vendor on any row that credits the
+  vendor, a customer's duty on `provider_satisfies` rows only. Its
+  words say what was read: the row's own text, never "the CRM"
+  (`docs/roadmap.md`, "The disclaim marker reads phrases by what they
+  mean"). The research merge's flag is another kind with its own words
+  and count.
 
 ## 6. What does not change
 
@@ -698,9 +706,9 @@ nearly every row is invalid.
     - **Decided 2026-12-30 (Jarrod):** an uploaded document is
       counted as the vendor's and the upload does not ask, so H5
       marks a `provider_satisfies` row on the customer's systems
-      only when it has no verified citation. H6 reads
-      `provider_satisfies` rows only and is a note on the row, not
-      a guard: as first built it held back 2 rows of 18 on one run
+      only when it has no verified citation. H6 read
+      `provider_satisfies` rows only and was a note on the row, not
+      a guard (partly reversed 2026-12-31, section 5.4): as first built it held back 2 rows of 18 on one run
       of a CRM and 15 on the next, following the wording of
       `shared` rows (`docs/roadmap.md`, "T.2's backend", which
       also says what would reopen the first).
