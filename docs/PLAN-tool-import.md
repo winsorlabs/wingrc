@@ -9,8 +9,8 @@ not restate them. It reports what changed since the entry was written
 `8381328`. Live counts were read on 2026-11-18 and are counts only.
 
 **T.1 built (2026-11-19, branch `tool-import-t1`); T.2 built and
-benched (2026-12-30), its screen not yet deployed or walked; T.3 and T.4
-not started.** Jarrod answered §9 the same day (recorded there).
+deployed (2026-12-31), its screen not yet walked; T.3's backend built
+(2026-12-31), its accept control not; T.4 not started.** Jarrod answered §9 the same day (recorded there).
 
 **Before T.1: still nothing built (2026-11-19).** #122 merged this plan and no code.
 The wizard on live is the one §0 describes. Jarrod expected otherwise, so
@@ -721,6 +721,14 @@ nearly every row is invalid.
   - The migration; the apply checks; copying provenance forward on
     re-import.
   - A test per held-back reason; H5 tested on its own.
+  - **The backend is built (2026-12-31, migration 0083,
+    `baseline_provenance.py`); the accept control is not.** It waits
+    for Jarrod's T.2 walk. What was built, the refusals, and the
+    decisions made while building are `docs/roadmap.md`, "T.3's
+    backend". Two of them change this section's wording: a row equal
+    to its recommendation that nobody claimed records nothing rather
+    than `chosen_by_person`, and "unchanged" for copying forward means
+    the classification and coverage basis, not the whole row.
 - **T.4. Provenance shown on the tool's page and in version history,**
   plus whatever §9's question c decides for the bundle.
 

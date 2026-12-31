@@ -527,6 +527,15 @@ class BaselineControl(Base):
             "coverage_basis IN ('customer_system', 'platform_only')",
             name="ck_baseline_control_coverage_basis",
         ),
+        CheckConstraint(
+            "decided_how IN ('bulk_accepted', 'accepted_individually', "
+            "'chosen_by_person', 'authored_in_file')",
+            name="ck_baseline_control_decided_how",
+        ),
+        CheckConstraint(
+            "NOT (decided_how = 'bulk_accepted' AND classification = 'provider_satisfies')",
+            name="ck_baseline_control_no_bulk_provider_satisfies",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -566,6 +575,28 @@ class BaselineControl(Base):
         String(20), nullable=False, default="customer_system",
         server_default=text("'customer_system'")
     )
+    # How this row was decided (baseline_provenance.py, migration 0083;
+    # Tool Import T.3). All NULL on a row from before 0083, and on a row
+    # nobody made a claim about: NULL is "not recorded", never a default.
+    # Nothing reads these to activate, set a control state or score.
+    decided_how: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # Who applied it, by id: no foreign key, like audit_log.actor.
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The recommendation the row was checked against, when it had one.
+    recommendation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey(
+            "baseline_recommendation.id",
+            name="fk_baseline_control_recommendation",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+        index=True,
+    )
+    # The citations an accepted row was accepted with, as the code found
+    # them. NULL unless the row was accepted from a recommendation.
+    accepted_citations: Mapped[list | None] = mapped_column(JSONB, nullable=True)
 
 
 class BaselineEvidenceSpec(Base):
