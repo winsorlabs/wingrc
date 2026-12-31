@@ -614,3 +614,45 @@ def test_an_apply_with_decisions_changes_no_control_state_history_or_score(
     (row,) = _rows(db_session, "prov-live")
     assert (row.classification, row.decided_how) == ("customer_owns", "accepted_individually")
     assert _tenant_snapshot(db_session, assessment.id) == before
+
+
+@pytest.mark.integration
+def test_the_seeds_rows_are_authored_in_a_file_by_nobody(db_session):
+    """`wingrc seed-baselines` calls _seed_product with no decisions: a
+    reviewed file, and no session to name."""
+    seed = _seed_framework_and_control(db_session)
+    data = yaml.safe_load(_valid_yaml("prov-seed", seed["ctrl"].control_id))
+    _seed_product(db_session, seed["fw"], {seed["ctrl"].control_id: seed["ctrl"]}, data)
+    (row,) = _rows(db_session, "prov-seed")
+    assert (row.decided_how, row.decided_by) == ("authored_in_file", None)
+    assert row.decided_at is not None
+
+
+@pytest.mark.integration
+def test_a_newly_accepted_row_is_recorded_anew_even_when_its_values_did_not_change(
+    admin_client, db_session, storage, fake_msp_admin
+):
+    """The tool's row was authored in a file. A generate recommends the
+    same values and a person accepts them on the row: that is a new
+    decision, so it is not the old provenance copied forward."""
+    seed = _seed_framework_and_control(db_session)
+    cid = seed["ctrl"].control_id
+    _existing_product(admin_client, db_session, seed, key="prov-again")
+    (v1,) = _rows(db_session, "prov-again")
+    assert (v1.decided_how, v1.classification, v1.coverage_basis) == (
+        "authored_in_file", "provider_satisfies", "customer_system",
+    ), "fixture must match what the generate recommends, or this test proves nothing"
+    job = _generate(admin_client, db_session, storage, [_answer(cid)], key="prov-again")
+    r = _apply(
+        admin_client, _reviewed(job), job=job,
+        decisions=[{"row_index": 0, "how": "accepted_individually"}],
+    )
+    assert r.status_code == 201 and r.json()["version_created"] is True, (
+        f"fixture must write a new version, or this test proves nothing: {r.text}"
+    )
+    (v2,) = _rows(db_session, "prov-again")
+    assert v2.id != v1.id
+    assert (v2.classification, v2.coverage_basis) == (v1.classification, v1.coverage_basis)
+    assert v2.decided_how == "accepted_individually"
+    assert v2.recommendation_id == _record(db_session, job["id"]).id
+    assert v2.accepted_citations

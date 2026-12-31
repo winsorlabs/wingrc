@@ -20641,6 +20641,83 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
+**T.3's backend, built and bench-verified 2026-12-31 (branch `t3-backend`): each mapping row records how it was decided, and an apply's claims are checked against the stored run. The screen has no accept control yet (Jarrod: after his T.2 walk, which may change those rows).** Open: the accept control and its walk; T.4.
+
+- **The record** (migration 0083, `baseline_control`): `decided_how`,
+  `decided_by`, `decided_at`, `recommendation_id`, and
+  `accepted_citations`. All nullable, and no existing row is filled in:
+  NULL means nothing was recorded.
+- **The claim.** `POST /admin/products/import/apply` takes `decisions`,
+  a JSON list of `{"row_index", "how"}` with `how` one of
+  `bulk_accepted`, `accepted_individually`, `chosen_by_person`. Who
+  decided is the session's user, never the body.
+- **Refused, with a 422 naming each row and its reason, and nothing
+  written** (`baseline_provenance.py`, from the server's stored run):
+  - a bulk-accepted row the run held back, for any of H1 to H6 and H8
+    (a test per reason);
+  - a bulk-accepted `provider_satisfies`, held back or not. A CHECK on
+    the table says the same, so no code path can write one;
+  - an accepted row whose classification is not the recommended one, or
+    that has no recommendation, or whose controls changed since;
+  - a row accepted on its own whose coverage basis is not the
+    recommended one;
+  - an accepted row in an apply that names no generate with a record;
+  - a claim carrying any other field. That is how "a coverage basis is
+    never bulk-accepted" reaches the claim: there is no way to say it.
+- **Copied forward:** a later version copies a row's provenance while
+  its classification and coverage basis are unchanged and it is not
+  newly accepted. A bulk-accepted row stays bulk-accepted through an
+  edit of its note.
+- **Build decisions, mine, for Jarrod to read:**
+  - **A row applied from a generate, equal to its recommendation, with
+    no claim, records nothing** (NULL), not `chosen_by_person`. The
+    server cannot tell whether anyone read it. Until the accept control
+    exists that is every unchanged row of a generate. The plan's
+    "Apply refuses while any row is undecided" is the screen slice's:
+    turned on now it would refuse every apply of a generate on live.
+  - **`accepted_individually` means both values are the recommended
+    ones; `bulk_accepted` means the classification is.** A row accepted
+    in bulk has whatever coverage basis a person then gave it.
+  - **"Unchanged" for copying forward is the two decided values, not
+    the whole row.** The plan says "each unchanged row". Read as the
+    whole row, a reworded note would turn a bulk-accepted row into a
+    person's choice, which hides exactly what provenance is for.
+  - **The server cannot check that a coverage basis was not filled in
+    bulk.** A client that did it and said nothing looks the same as one
+    where a person answered each. What holds the rule is that nothing
+    fills a coverage basis from a recommendation.
+  - **Held back is read from the stored run, as the plan says, and not
+    recomputed.** H4 (the recommendation changes an existing value) was
+    true when the generate ran. An apply made between the generate and
+    this apply can make it stale in either direction.
+  - **Accepting a recommendation that changes nothing writes nothing.**
+    A no-op re-import writes no version, so there is no row to record
+    the acceptance on.
+  - The column is `accepted_citations`, not the plan's "the row's
+    citations": it is filled only for an accepted row.
+- **Bench (wl-util-1, `wingrc_verify_t2w`):**
+  - the backend suite with the test database: 2534 passed, 117 skipped
+    at `a2c9df8`; ruff clean. Two tests added after, run in the
+    container with their file: 48 passed in that file;
+  - **16 mutations made inside the container, each printed as made and
+    restored. 14 were caught on the first run.** Two passed: a newly
+    accepted row keeping its old provenance, and the seeds' rows
+    recorded as nothing. A test was added for each and both were then
+    caught;
+  - **migration 0083 on a copy of live's database** (pg_dump of live,
+    restored into the bench's server): 0082 to 0083, exit 0. 103
+    `baseline_control` rows, the count this plan gives for live. Their
+    classification and coverage basis, every control state's status and
+    responsibility (960), and every assessment's score were compared
+    before and after: unchanged. No row has any provenance after it.
+    Down to 0082 and up again: clean. Live stayed at 0082;
+  - frontend: 657 passed, build clean (bench only; CI runs none). The
+    one frontend change is that the wizard's editor sends an empty
+    `decisions` list, so its rows are not recorded as a file's.
+- **Not shown:** an accept from a screen (there is none); a real
+  generate's rows accepted (the tests' generates have one row); what
+  T.4 will show of any of it.
+
 **T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. The wizard shows it since 2026-12-30 ("T.2's screen", next), and nothing can be accepted from it.** Open: T.2's screen is benched and not yet deployed or walked. An answer of 19,921 output tokens has arrived through the streamed call, and the document call's limit is now 750 s, derived from the cap (below). What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
 
 **T.2's screen, built and bench-verified 2026-12-30 (branch `t2-wizard-column`): the review table shows what the generate recommended beside each row. Nothing is taken from it.**
