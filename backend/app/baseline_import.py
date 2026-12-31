@@ -24,6 +24,7 @@ apply was called directly" -- not merely a formality.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,6 +32,7 @@ import yaml
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from .baseline_provenance import RowDecision
 from .models import (
     AssessmentObjective,
     BaselineControl,
@@ -819,10 +821,20 @@ def build_preview(
 
 
 def apply_import(
-    session: Session, data: dict, ctrl_lookup: dict[str, Control], fw: Framework
+    session: Session,
+    data: dict,
+    ctrl_lookup: dict[str, Control],
+    fw: Framework,
+    *,
+    decisions: Mapping[int, RowDecision] | None = None,
+    decided_by: uuid.UUID | None = None,
 ) -> dict:
     """Write the validated import. Caller (the router) re-validates
     immediately before calling this -- see module docstring for why that
-    isn't a formality here.
+    isn't a formality here. `decisions` and `decided_by` are each row's
+    provenance, already checked (baseline_provenance.decide).
     """
-    return _seed_product(session, fw, ctrl_lookup, data, reset_published=True)
+    return _seed_product(
+        session, fw, ctrl_lookup, data,
+        reset_published=True, decisions=decisions, decided_by=decided_by,
+    )
