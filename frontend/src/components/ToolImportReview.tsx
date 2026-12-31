@@ -16,7 +16,15 @@ function readLegendOpen(): boolean {
   }
 }
 
-export function ReviewLegend({ mode }: { mode: "yaml" | "documents" }) {
+// `recommendations` is true only when the table has a Recommendation
+// column, so the legend has a line for exactly the columns shown.
+export function ReviewLegend({
+  mode,
+  recommendations = false,
+}: {
+  mode: "yaml" | "documents";
+  recommendations?: boolean;
+}) {
   const [open, setOpen] = useState(readLegendOpen);
   function toggle() {
     const next = !open;
@@ -40,6 +48,12 @@ export function ReviewLegend({ mode }: { mode: "yaml" | "documents" }) {
           <dd>{COLUMN_HELP.responsible}</dd>
           <dt>On whose systems?</dt>
           <dd>{COLUMN_HELP.systems}</dd>
+          {mode === "documents" && recommendations && (
+            <>
+              <dt>Recommendation</dt>
+              <dd>{COLUMN_HELP.recommendation}</dd>
+            </>
+          )}
           {mode === "documents" && (
             <>
               <dt>Source</dt>

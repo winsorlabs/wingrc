@@ -20576,7 +20576,70 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
-**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: the wizard's column. An answer of 19,921 output tokens has arrived through the streamed call, and the document call's limit is now 750 s, derived from the cap (below). What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. The wizard shows it since 2026-12-30 ("T.2's screen", next), and nothing can be accepted from it.** Open: T.2's screen is benched and not yet deployed or walked. An answer of 19,921 output tokens has arrived through the streamed call, and the document call's limit is now 750 s, derived from the cap (below). What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+
+**T.2's screen, built and bench-verified 2026-12-30 (branch `t2-wizard-column`): the review table shows what the generate recommended beside each row. Nothing is taken from it.**
+
+- **The column.** For a draft loaded from a generate that has a record,
+  the table gains a Recommendation column between the two questions and
+  Source: the recommended answer to each question, *Recommended* or
+  *Held back: N reasons to read this row*, and which documents its
+  verified quotes were read in, or *No source found*. A summary line
+  above the table counts the held-back rows and filters to them.
+- **In the row's expansion:** the held-back reasons in the backend's
+  sentences, the reasoning, and each quote with its source and what the
+  check found. An unverified quote says it counts as no source. The
+  model's label is said as the model's claim.
+- **Nothing is filled in.** The recommended coverage basis is shown and
+  the row's own answer stays *to decide*. There is no accept control;
+  accepting is T.3. When a row's answer differs from the recommendation
+  it says *You chose: X*. That is compared on the screen, not stored:
+  provenance is T.3's.
+- **A recommendation follows its row.** It is matched by the row's
+  position in the generate's result and its controls. A row whose
+  controls were changed since says the recommendation was for another
+  control and shows none.
+- **No column where there is no record:** yaml mode, an edit of the
+  current mapping, and a generate from before recommendations (the
+  route's 404). A load that fails says so and shows no column; it is
+  not read as "none".
+- **No new text-on-background pair.** The column's text uses classes
+  already on the same backgrounds (the row and its expansion), so
+  nothing new was there to measure.
+- **Bench (wl-util-1, `wingrc_verify_t2w`, at `1a97f54` for the stack and
+  `f4fbc21` for the frontend; no backend file differs between them):**
+  - backend suite with the test database: 2488 passed, 103 skipped;
+  - frontend: 657 tests passed, build clean;
+  - ten frontend mutations in the clone the test container mounts, each
+    printed as made, caught and restored: an unfound quote reading as
+    found; an unknown outcome reading as found; a row shown another
+    control's recommendation; an unverified quote counted as a source;
+    *You chose* on an unanswered question; an unverified quote's label
+    saying the quote was checked; a held-back row not opening; a failed
+    load saying nothing; the legend's line with no column; the column
+    with no record.
+  - **the screen on real rows, with no model call:** the Datto RMM CRM
+    (live's copy, hash matched) queued as the route queues it, and one
+    pass of the product's worker with the model replaced by a saved
+    answer from 2026-12-29's measurement. The parse, the citation check
+    against the real document and the record are the product's. 21
+    rows; 4 held back (H2 on 3, H3 on 1), as the replay found; 20
+    unverified quotes on screen; *On whose systems?* asked on 19 rows
+    and unanswered on all 19; no accept button; Apply refused.
+  - Teardown: no volumes or networks added or removed; live untouched.
+- **Found on the bench and fixed:** an unverified quote's label line
+  said "the code checked only that the quote is there". It now says
+  nothing checked it.
+- **Seen on the bench, not changed, Jarrod's to decide: every row opens
+  by default on a fresh generate.** All 21 did. T.1 opens a row with a
+  problem or a disclaim flag, and after a generate 19 rows have *On
+  whose systems?* unanswered and 14 carry a disclaim flag. So "a
+  held-back row opens by default" (plan 5.1) distinguishes nothing
+  there; the summary line's filter is what finds the four.
+- **Not shown:** the screen against a generate made by a live model call
+  in this build; the route's own start (the bench queues without a
+  session); a research generate's rows, which have no recommendation
+  yet.
 
 **What was built.**
 - **The prompt** (`importers/document.py`). Every entry also returns a
