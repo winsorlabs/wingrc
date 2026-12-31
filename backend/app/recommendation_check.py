@@ -3,6 +3,11 @@ whether each citation's quote is really in its source, and which of the
 enumerated reasons hold a row's classification back from bulk accept
 (docs/PLAN-tool-import.md, sections 5.3 and 5.4).
 
+The reasons are a reading aid, and are not meant to be what makes bulk
+accept safe (Jarrod, 2026-12-30). On real documents they mark few rows.
+The guard is structural and is T.3's to enforce: no coverage basis and
+no `provider_satisfies` is bulk-accepted, whatever `held_back` returns.
+
 Pure functions over plain values: no database, no model, no clock. The
 model's part is fields on the document call (importers/document.py, whose
 prompt says what a quote must be), and `recommendations.py` calls these
