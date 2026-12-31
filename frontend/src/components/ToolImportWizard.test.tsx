@@ -524,9 +524,9 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
     expect(screen.queryByText(/must be a control id/)).toBeNull();
   });
 
-  it("shows a disclaim flag as advisory (amber), distinct from a red needs-decision flag, and never blocks Apply", async () => {
+  it("shows a disclaim flag as advisory (amber), distinct from a red needs-decision flag, says what was read, and never blocks Apply", async () => {
     vi.mocked(api.startBaselineGenerate).mockResolvedValue(done({
-      yaml: "product:\n  key: newtool\ncontrols:\n  - control: AC.L2-3.1.1\n    classification: shared\n    coverage_basis: customer_system\n",
+      yaml: "product:\n  key: newtool\ncontrols:\n  - control: AC.L2-3.1.1\n    classification: provider_satisfies\n    coverage_basis: customer_system\n",
       preview: makePreview({
         product_is_new: true,
         product_key: "newtool",
@@ -535,14 +535,21 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
         disclaim_flags: [
           {
             row_index: 0,
+            kind: "own_text",
             message:
-              "This entry's own supporting text reads as a disclaim (vendor doesn't cover this), but it's classified 'shared'.",
+              "This row's own text says the vendor doesn't cover this, but the row says the provider satisfies it.",
+          },
+          {
+            row_index: 0,
+            kind: "research_conflict",
+            message: "Web research at https://docs.vendor.com/sso suggests 'shared' coverage; the web proposal was NOT added.",
           },
         ],
       }),
       product: makeProduct(),
       controls: [
         makeControlRow({
+          classification: "provider_satisfies",
           coverage_basis: "customer_system",
           note: "Kaseya explicitly states it does not implement or enforce this control.",
         }),
@@ -562,10 +569,25 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
     expect(clsSelect.className).toContain("field-disclaim-flag");
     expect(clsSelect.className).not.toContain("field-needs-decision");
     // The closed row says it; the sentence is in the expansion, on a click.
-    expect(screen.getByText("CRM disclaims this")).toBeTruthy();
-    expect(screen.queryByText(/reads as a disclaim/)).toBeNull();
+    // It names what the check read, the row's own text. That text is the
+    // model's after a generate, so nothing on the screen says the CRM
+    // said so (Jarrod, 2026-12-31).
+    expect(screen.getByText("Check: its own text says the vendor doesn't cover this")).toBeTruthy();
+    expect(screen.getByText("Check: a web page's proposal was not added")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("CRM disclaims");
+    expect(screen.queryByText(/the row says the provider satisfies it/)).toBeNull();
+    // The banner counts each kind apart, in its own words, and filters by it.
+    expect(
+      screen.getByRole("button", {
+        name: "1 row says the provider satisfies a control, with text of its own saying the vendor doesn't cover it (a nudge, not a block)",
+      })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "1 row had a web page's proposal left out (a nudge, not a block)" })
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Open row AC.L2-3.1.1/ }));
-    expect(screen.getByText(/reads as a disclaim/)).toBeTruthy();
+    expect(screen.getByText(/the row says the provider satisfies it/)).toBeTruthy();
+    expect(screen.getByText(/the web proposal was NOT added/)).toBeTruthy();
     // No coverage_basis problem here (it's set), no row_problems at all --
     // an advisory-only flag must never block Apply.
     expect(screen.getByRole("button", { name: /Apply Import/ })).toHaveProperty("disabled", false);

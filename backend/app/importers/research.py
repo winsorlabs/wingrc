@@ -398,6 +398,7 @@ def merge_research(
                 extra_flags.append(
                     DisclaimFlag(
                         row_index=row_idx,
+                        kind="research_conflict",
                         message=(
                             f"Web research at {entry.source} suggests "
                             f"{entry.classification.value!r} coverage for {cid}, but "

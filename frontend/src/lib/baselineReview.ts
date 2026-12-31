@@ -18,7 +18,7 @@ export const COLUMN_HELP = {
     "customer's systems and say what it does not do under “What the vendor does” and in the row's note.",
   source:
     "Where this row came from: the uploaded document, or a web page that research added. A web " +
-    "page can add a row; it never overrides a control the CRM disclaims.",
+    "page can add a row; it never overrides a row that disclaims the control.",
   recommendation:
     "What the generate recommends for each question, and where it read it. A recommendation is " +
     "not an answer: nothing is filled in or accepted from it, and “On whose systems?” is always " +
@@ -32,6 +32,39 @@ export const COLUMN_HELP = {
     "Open a row for what the vendor does, what the customer must do, any scope limit, a note, the " +
     "objectives and the evidence. These are written for the assessor who reads the result.",
 } as const;
+
+// The advisory flags (baseline_import.DisclaimFlag), by which check raised
+// them. Each says what was read. "own_text" read the row's own text, which
+// after a generate the model wrote, so it never says the CRM said so.
+export const FLAG_FILTER_PREFIX = "_flag:";
+
+export function flagKind(kind: string | undefined): string {
+  return kind ?? "own_text";
+}
+
+export function flagMarker(kind: string | undefined): string {
+  switch (flagKind(kind)) {
+    case "own_text":
+      return "Check: its own text says the vendor doesn't cover this";
+    case "research_conflict":
+      return "Check: a web page's proposal was not added";
+    default:
+      return "Check: open the row";
+  }
+}
+
+export function flagBannerText(kind: string, n: number): string {
+  const rows = `${n} row${n === 1 ? "" : "s"}`;
+  const nudge = "(a nudge, not a block)";
+  switch (kind) {
+    case "own_text":
+      return `${rows} ${n === 1 ? "says" : "say"} the provider satisfies a control, with text of ${n === 1 ? "its" : "their"} own saying the vendor doesn't cover it ${nudge}`;
+    case "research_conflict":
+      return `${rows} had a web page's proposal left out ${nudge}`;
+    default:
+      return `${rows} to check ${nudge}`;
+  }
+}
 
 export const LEGEND_EXAMPLE =
   "Heimdal's scheduled scans run on the customer's endpoints: the customer's systems. Single " +

@@ -1012,10 +1012,12 @@ export interface RowProblem {
 // Advisory only -- never affects `problems`/whether Apply is enabled, and
 // never implies the classification was changed. A row's own supporting
 // text (note/provider_contribution/customer_action/scope_note) reading as
-// a vendor disclaim while classified shared/provider_satisfies.
+// a vendor disclaim while classified provider_satisfies ("own_text"), or a
+// web page's proposal the research merge did not add ("research_conflict").
 export interface DisclaimFlag {
   row_index: number;
   message: string;
+  kind?: string;
 }
 
 export interface BaselineImportPreview {
