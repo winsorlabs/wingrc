@@ -597,7 +597,8 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
       screen.getByRole("button", { name: "1 row had a web page's proposal left out (a nudge, not a block)" })
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Open row AC.L2-3.1.1/ }));
-    expect(screen.getByText(/the row says the provider satisfies it/)).toBeTruthy();
+    expect(screen.getByText(/says the vendor doesn't cover this, but the row says/)).toBeTruthy();
+    expect(screen.getByText(/says the customer has to do this, but the row says/)).toBeTruthy();
     expect(screen.getByText(/the web proposal was NOT added/)).toBeTruthy();
     // No coverage_basis problem here (it's set), no row_problems at all --
     // an advisory-only flag must never block Apply.
