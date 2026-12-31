@@ -3,8 +3,15 @@
 // problems (5.8), and the existing-mapping diff (section 4).
 import { useState } from "react";
 import { CLASSIFICATION_LABELS, COVERAGE_BASIS_LABELS } from "../lib/baseline";
-import { COLUMN_HELP, LEGEND_EXAMPLE, type BannerItem } from "../lib/baselineReview";
-import type { BaselineImportPreview } from "../types";
+import {
+  COLUMN_HELP,
+  FLAG_FILTER_PREFIX,
+  flagBannerText,
+  flagKind,
+  LEGEND_EXAMPLE,
+  type BannerItem,
+} from "../lib/baselineReview";
+import type { BaselineImportPreview, DisclaimFlag } from "../types";
 
 const LEGEND_KEY = "wingrc.toolImport.legendOpen";
 
@@ -74,24 +81,25 @@ export function ReviewLegend({
 
 export function ProblemsBanner({
   items,
-  disclaimRows,
+  flags,
   filter,
   onFilter,
 }: {
   items: BannerItem[];
-  disclaimRows: number[];
+  flags: DisclaimFlag[];
   filter: string | null;
   onFilter: (kind: string | null) => void;
 }) {
-  if (items.length === 0 && disclaimRows.length === 0) return null;
+  if (items.length === 0 && flags.length === 0) return null;
   const blocking = items.length > 0;
   const entries: { kind: string; text: string }[] = items.map((i) => ({ kind: i.kind, text: i.text }));
-  if (disclaimRows.length > 0) {
-    const n = disclaimRows.length;
-    entries.push({
-      kind: "_disclaim",
-      text: `${n} row${n === 1 ? "" : "s"} ${n === 1 ? "has" : "have"} a control the CRM disclaims (a nudge, not a block)`,
-    });
+  const kinds: string[] = [];
+  for (const f of flags) {
+    if (!kinds.includes(flagKind(f.kind))) kinds.push(flagKind(f.kind));
+  }
+  for (const kind of kinds) {
+    const n = new Set(flags.filter((f) => flagKind(f.kind) === kind).map((f) => f.row_index)).size;
+    entries.push({ kind: FLAG_FILTER_PREFIX + kind, text: flagBannerText(kind, n) });
   }
   return (
     <div className="form-info-banner review-banner" role="status">

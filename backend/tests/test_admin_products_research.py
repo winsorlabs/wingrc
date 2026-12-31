@@ -520,6 +520,8 @@ def test_with_research_disclaimed_control_is_flagged_not_upgraded(
     assert body["research"]["conflicts_flagged"] == 1
     assert any(
         seed["disclaimed_ctrl"].control_id in f["message"] and "docs.vendor.com/sso" in f["message"]
+        # The screen words this flag by its kind, so the route must send it.
+        and f["kind"] == "research_conflict"
         for f in body["preview"]["disclaim_flags"]
     )
 

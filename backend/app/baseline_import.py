@@ -80,6 +80,16 @@ _LIVE_ORG_PRODUCT_STATUSES = frozenset({"active", "candidate"})
 # negative lets an unearned vendor credit sit in a real SSP unnoticed.
 # Expected to grow as real ingestions turn up new disclaim phrasing --
 # add to it freely, here, in one place a human can find.
+#
+# Who reads these phrases, and on which rows (2026-12-31): the review
+# table's marker (build_preview) and held-back reason H6
+# (recommendation_check) read `provider_satisfies` rows only. On a
+# `shared` row the phrases are what shared text says: "customer must"
+# alone marked 14 of 21 rows on one Datto RMM answer and 15 of 18 on one
+# RocketCyber answer, and 2 to 5 rows on the other four saved answers of
+# the same two documents. The research merge (importers/research.py)
+# still reads every row, shared included: a web page never overrides a
+# row whose text disclaims.
 _DISCLAIM_PHRASES = (
     "does not implement",
     "does not enforce",
@@ -489,6 +499,11 @@ class DisclaimFlag:
 
     row_index: int
     message: str
+    # Which check raised it, so the screen can say what was read:
+    # "own_text" (build_preview: the row's own text, which after a generate
+    # the model wrote) or "research_conflict" (importers/research.py: a web
+    # page's proposal that was not added).
+    kind: str = "own_text"
 
 
 @dataclass
@@ -658,17 +673,25 @@ def build_preview(
             )
         )
 
-        if classification in ("shared", "provider_satisfies") and _disclaims_coverage(
+        # provider_satisfies only since 2026-12-31 (Jarrod), as H6 since
+        # 2026-12-30: see the note above _DISCLAIM_PHRASES. The cost is
+        # the case this check was written for: a row marked `shared`
+        # whose text says the vendor does not implement the control gets
+        # no marker (one such row in three of the six saved answers).
+        # The message says what was read. It is the row's text, not the
+        # vendor's document: after a generate the model wrote that text.
+        if classification == "provider_satisfies" and _disclaims_coverage(
             note, provider_contribution, customer_action, scope_note
         ):
             disclaim_flags.append(
                 DisclaimFlag(
                     row_index=idx,
                     message=(
-                        "This entry's own supporting text reads as a disclaim "
-                        f"(vendor doesn't cover this), but it's classified "
-                        f"{classification!r} -- confirm this should credit the "
-                        "vendor at all, not customer_owns instead."
+                        "This row's own text says the vendor doesn't cover "
+                        "this, but the row says the provider satisfies it. "
+                        "The check read the row's text, not the vendor's "
+                        "document. Confirm the vendor should be credited at "
+                        "all, or choose Customer owns."
                     ),
                 )
             )

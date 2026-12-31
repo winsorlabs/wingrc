@@ -11,6 +11,9 @@ import {
   bannerItems,
   COLUMN_HELP,
   coverSummary,
+  FLAG_FILTER_PREFIX,
+  flagKind,
+  flagMarker,
   formatAssumedConfig,
   FRAMEWORK_TEXT,
   kindText,
@@ -175,7 +178,8 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   // disclaim flag or a held-back recommendation, and after a real generate
   // that was all 21 rows. What a row asks is said in the row itself.
   const [openRows, setOpenRows] = useState<Record<number, boolean>>({});
-  // The banner's filter: a problem kind, "_disclaim", or null for every row.
+  // The banner's filter: a problem kind, an advisory flag's kind
+  // (FLAG_FILTER_PREFIX), or null for every row.
   const [rowFilter, setRowFilter] = useState<string | null>(null);
   // True once any field has been edited since the last successful
   // generate/re-check -- Apply is blocked while true so it can never fire
@@ -583,12 +587,11 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   // disclaim flag never blocks Apply and is never treated as something to
   // fix before Re-check will pass; it's a "look at this" nudge, not a
   // validation error.
-  function disclaimFlag(rowIndex: number) {
-    return preview?.disclaim_flags.find((f) => f.row_index === rowIndex);
+  function disclaimFlags(rowIndex: number) {
+    return (preview?.disclaim_flags ?? []).filter((f) => f.row_index === rowIndex);
   }
 
   const banner = bannerItems(preview?.row_problems ?? []);
-  const disclaimRows = (preview?.disclaim_flags ?? []).map((f) => f.row_index);
 
   const showRecommendations = mode === "documents" && recommendation !== null;
   const heldRows = recommendation && draft ? heldBackRows(recommendation, draft.controls) : [];
@@ -600,7 +603,10 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   function rowShown(rowIndex: number) {
     if (!rowFilter) return true;
     if (rowFilter === HELD_FILTER) return heldRows.includes(rowIndex);
-    if (rowFilter === "_disclaim") return disclaimRows.includes(rowIndex);
+    if (rowFilter.startsWith(FLAG_FILTER_PREFIX)) {
+      const kind = rowFilter.slice(FLAG_FILTER_PREFIX.length);
+      return disclaimFlags(rowIndex).some((f) => flagKind(f.kind) === kind);
+    }
     return !!banner.find((b) => b.kind === rowFilter)?.rows.includes(rowIndex);
   }
 
@@ -838,7 +844,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
 
               <ProblemsBanner
                 items={banner}
-                disclaimRows={disclaimRows}
+                flags={preview?.disclaim_flags ?? []}
                 filter={rowFilter === HELD_FILTER ? null : rowFilter}
                 onFilter={setRowFilter}
               />
@@ -878,7 +884,8 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                       const idx = row.row_index;
                       const problems = preview.row_problems.filter((p) => p.row_index === idx);
                       const wrong = rowIsWrong(preview.row_problems, idx);
-                      const disclaim = disclaimFlag(idx);
+                      const flags = disclaimFlags(idx);
+                      const disclaim = flags.length > 0;
                       const open = isRowOpen(idx);
                       const field = (f: string) => problems.find((p) => p.field === f);
                       const covProblem = field("coverage_basis");
@@ -982,7 +989,9 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                                 {kindText(p.kind).marker}
                               </div>
                             ))}
-                            {disclaim && <div className="field-disclaim-hint">CRM disclaims this</div>}
+                            {flags.map((f, i) => (
+                              <div key={`flag${i}`} className="field-disclaim-hint">{flagMarker(f.kind)}</div>
+                            ))}
                           </td>
                         </tr>,
                         open && (
@@ -1000,7 +1009,9 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                                       {kindText(p.kind).detail(p.value ?? null)}
                                     </li>
                                   ))}
-                                  {disclaim && <li className="field-disclaim-hint">⚠ {disclaim.message}</li>}
+                                  {flags.map((f, i) => (
+                                    <li key={`flag${i}`} className="field-disclaim-hint">⚠ {f.message}</li>
+                                  ))}
                                 </ul>
                               )}
                               <div className="row-expansion-grid">
@@ -1128,7 +1139,7 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
                   <div className="field-hint" style={{ marginBottom: "0.5rem" }}>
                     Attached documents come first — the CRM/baseline you upload here stays
                     authoritative. Web research can only ADD candidate coverage; it can never
-                    override a control the CRM disclaims (a conflict is flagged instead, never
+                    override a row that disclaims a control (a conflict is flagged instead, never
                     silently applied). Re-upload the CRM/baseline document(s) below, then
                     optionally add approved documentation pages.
                   </div>
