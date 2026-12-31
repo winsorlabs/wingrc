@@ -81,16 +81,39 @@ _LIVE_ORG_PRODUCT_STATUSES = frozenset({"active", "candidate"})
 # Expected to grow as real ingestions turn up new disclaim phrasing --
 # add to it freely, here, in one place a human can find.
 #
-# Who reads these phrases, and on which rows (2026-12-31): the review
-# table's marker (build_preview) and held-back reason H6
-# (recommendation_check) read `provider_satisfies` rows only. On a
-# `shared` row the phrases are what shared text says: "customer must"
-# alone marked 14 of 21 rows on one Datto RMM answer and 15 of 18 on one
-# RocketCyber answer, and 2 to 5 rows on the other four saved answers of
-# the same two documents. The research merge (importers/research.py)
-# still reads every row, shared included: a web page never overrides a
-# row whose text disclaims.
-_DISCLAIM_PHRASES = (
+# Two groups, by what a phrase means (Jarrod, 2026-12-31), because who
+# reads a phrase depends on it:
+#
+# - the vendor denies it. Read on `shared` and `provider_satisfies` rows
+#   by the review table's marker (build_preview) and held-back reason H6
+#   (recommendation_check): a row that credits the vendor, in part or in
+#   whole, while its own text says the vendor does not do the thing.
+# - the customer has a duty. Read on `provider_satisfies` rows only. On
+#   a `shared` row a customer's duty is what shared means: "customer
+#   must" alone marked 14 of 21 rows on one Datto RMM answer and 15 of 18
+#   on one RocketCyber answer.
+#
+# A phrase is placed by its meaning, not by what the saved answers do
+# with it. `own_text_disagrees` is the one function both readers call.
+# The research merge (importers/research.py) reads every phrase on every
+# row through `_disclaims_coverage`, as before: a web page never
+# overrides a row whose text disclaims.
+#
+# Phrases whose meaning depends on words this check does not read
+# (2026-12-31), each placed where its usual reading puts it:
+# - every "does not ..." and "cannot ..." phrase has no subject, so "the
+#   customer does not manage" matches as a denial by the vendor;
+# - the "not ... by" phrases do not say by whom ("not managed by the
+#   customer" matches as a denial);
+# - "outside the scope of" does not say of what (the product, or this
+#   document);
+# - "not the responsibility of" does not say whose. It is with the
+#   duties, the narrower reading, because "not the responsibility of
+#   the customer" is the opposite of a denial;
+# - "customer's own" names where something is (the customer's own
+#   identity provider), not a duty. It is with the duties because it is
+#   about the customer's side and denies nothing.
+_DENIAL_PHRASES = (
     "does not implement",
     "does not enforce",
     "does not provide",
@@ -107,13 +130,6 @@ _DISCLAIM_PHRASES = (
     "not supported by",
     "not managed by",
     "not covered by",
-    "not the responsibility of",
-    "customer is responsible",
-    "customer's responsibility",
-    "responsibility of the customer",
-    "customer must",
-    "customer's own",
-    "customer-managed",
     "outside the scope of",
     "does not cover",
     "no visibility into",
@@ -121,6 +137,38 @@ _DISCLAIM_PHRASES = (
     "cannot configure",
     "does not have access to",
 )
+_CUSTOMER_DUTY_PHRASES = (
+    "not the responsibility of",
+    "customer is responsible",
+    "customer's responsibility",
+    "responsibility of the customer",
+    "customer must",
+    "customer's own",
+    "customer-managed",
+)
+_DISCLAIM_PHRASES = _DENIAL_PHRASES + _CUSTOMER_DUTY_PHRASES
+
+
+def own_text_disagrees(classification: str | None, *texts: str | None) -> str | None:
+    """Whether a row's own text disagrees with the credit its
+    classification gives the vendor: "denial", "customer_duty", or None.
+
+    A denial is read on `shared` and `provider_satisfies` rows; a
+    customer's duty on `provider_satisfies` rows only (the note above
+    `_DENIAL_PHRASES`). A denial wins when both are there. The marker and
+    H6 both call this, so they cannot drift apart. Test:
+    `tests/test_disclaim_phrases.py`.
+    """
+    if classification not in ("shared", "provider_satisfies"):
+        return None
+    combined = " ".join(t for t in texts if t).lower()
+    if any(phrase in combined for phrase in _DENIAL_PHRASES):
+        return "denial"
+    if classification == "provider_satisfies" and any(
+        phrase in combined for phrase in _CUSTOMER_DUTY_PHRASES
+    ):
+        return "customer_duty"
+    return None
 
 
 def _evidence_sort_key(t: tuple[str, str, str | None]) -> tuple[str, str, str]:
@@ -501,8 +549,10 @@ class DisclaimFlag:
     message: str
     # Which check raised it, so the screen can say what was read:
     # "own_text" (build_preview: the row's own text, which after a generate
-    # the model wrote) or "research_conflict" (importers/research.py: a web
-    # page's proposal that was not added).
+    # the model wrote, denies the vendor covers this), "own_text_duty"
+    # (the same text gives the customer the duty, on a provider_satisfies
+    # row) or "research_conflict" (importers/research.py: a web page's
+    # proposal that was not added).
     kind: str = "own_text"
 
 
@@ -673,25 +723,43 @@ def build_preview(
             )
         )
 
-        # provider_satisfies only since 2026-12-31 (Jarrod), as H6 since
-        # 2026-12-30: see the note above _DISCLAIM_PHRASES. The cost is
-        # the case this check was written for: a row marked `shared`
-        # whose text says the vendor does not implement the control gets
-        # no marker (one such row in three of the six saved answers).
-        # The message says what was read. It is the row's text, not the
-        # vendor's document: after a generate the model wrote that text.
-        if classification == "provider_satisfies" and _disclaims_coverage(
-            note, provider_contribution, customer_action, scope_note
-        ):
+        # Which phrases are read on which rows is the note above
+        # _DENIAL_PHRASES. The message says what was read. It is the
+        # row's text, not the vendor's document: after a generate the
+        # model wrote that text.
+        disagrees = own_text_disagrees(
+            classification, note, provider_contribution, customer_action, scope_note
+        )
+        if disagrees == "denial":
+            credit = (
+                "says the provider satisfies it"
+                if classification == "provider_satisfies"
+                else "is Shared, which credits the vendor with part of it"
+            )
             disclaim_flags.append(
                 DisclaimFlag(
                     row_index=idx,
+                    kind="own_text",
                     message=(
                         "This row's own text says the vendor doesn't cover "
-                        "this, but the row says the provider satisfies it. "
+                        f"this, but the row {credit}. "
                         "The check read the row's text, not the vendor's "
                         "document. Confirm the vendor should be credited at "
                         "all, or choose Customer owns."
+                    ),
+                )
+            )
+        elif disagrees == "customer_duty":
+            disclaim_flags.append(
+                DisclaimFlag(
+                    row_index=idx,
+                    kind="own_text_duty",
+                    message=(
+                        "This row's own text says the customer has to do "
+                        "this, but the row says the provider satisfies it. "
+                        "The check read the row's text, not the vendor's "
+                        "document. Confirm it should not be Shared or "
+                        "Customer owns."
                     ),
                 )
             )

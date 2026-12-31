@@ -329,15 +329,19 @@ def test_h1_research_that_disagrees_or_that_the_document_disclaims():
     ) == [["H1"], [], ["H1"]]
 
 
-def test_h6_the_rows_own_text_reads_as_a_disclaim_on_provider_satisfies_only():
+def test_h6_reads_a_customers_duty_on_provider_satisfies_and_a_denial_on_shared_too():
     note = "The customer is responsible for this control."
+    denial = "The vendor does not implement or enforce this control."
     assert _held(
         [{"control": "A", "classification": "provider_satisfies", "note": note},
          {"control": "B", "classification": "provider_satisfies", "customer_action": note},
          {"control": "C", "classification": "shared", "note": note},
-         {"control": "D", "classification": "shared", "customer_action": note}],
-        [RawRecommendation("customer_system", None, (GOOD,))] * 4,
-    ) == [["H6"], ["H6"], [], []]
+         {"control": "D", "classification": "shared", "customer_action": note},
+         {"control": "E", "classification": "shared", "note": denial},
+         {"control": "F", "classification": "shared", "scope_note": denial},
+         {"control": "G", "classification": "customer_owns", "note": denial}],
+        [RawRecommendation("customer_system", None, (GOOD,))] * 7,
+    ) == [["H6"], ["H6"], [], [], ["H6"], ["H6"], []]
 
 
 def test_h8_a_row_with_something_wrong_but_not_an_unanswered_coverage_basis():
@@ -415,7 +419,7 @@ def test_public_gives_each_reason_its_sentence_and_no_matching_pass():
     }]
     assert out["held_back"] == [{
         "code": "H6",
-        "reason": "The row's own text reads as a disclaim, but the recommendation is "
-                  "provider satisfies.",
+        "reason": "The row's own text reads as a disclaim, but the recommendation credits "
+                  "the vendor.",
     }]
     assert "matched_by" not in json.dumps(recommendations.public(rec))

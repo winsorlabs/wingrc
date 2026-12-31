@@ -477,15 +477,14 @@ def test_dry_run_structured_blank_control_field_still_returns_the_row(admin_clie
 # ---------------------------------------------------------------------------
 
 
-def test_disclaim_flag_no_longer_marks_the_real_wording_on_a_shared_row(admin_client, db_session):
-    """The case this check was written for: the exact phrasing from the
-    real RocketCyber ingestion run that produced two shared-classified
-    entries whose own note read as a full disclaim. Since 2026-12-31
-    (Jarrod) the marker reads provider_satisfies rows only, so this row is
-    NOT marked. That is the recorded cost of the narrowing, kept here as a
-    test so that the loss is a decision somebody can read, not a gap: on a
-    shared row the phrases marked 14 of 21 and 15 of 18 rows of real
-    answers (docs/roadmap.md, "The disclaim marker")."""
+def test_disclaim_flag_catches_the_real_rocketcyber_wording(admin_client, db_session):
+    """Ground truth: the exact phrasing from the real RocketCyber ingestion
+    run that produced two shared-classified entries whose own note read as
+    a full disclaim -- the case this check exists to catch. For one PR
+    (#173, 2026-12-31) the marker read provider_satisfies rows only and
+    this row went unmarked; measuring that showed the noise was the
+    customer-duty phrases, not this one, so denials are read on shared
+    rows again."""
     seed = _seed_framework_and_control(db_session)
     body = _valid_structured_body("disclaim-test", seed["ctrl"].control_id)
     body["controls"][0]["classification"] = "shared"
@@ -496,9 +495,38 @@ def test_disclaim_flag_no_longer_marks_the_real_wording_on_a_shared_row(admin_cl
     r = admin_client.post("/admin/products/import/dry-run-structured", json=body)
     assert r.status_code == 200
     out = r.json()
-    assert out["preview"]["disclaim_flags"] == []
+    flags = out["preview"]["disclaim_flags"]
+    assert [(f["row_index"], f["kind"]) for f in flags] == [(0, "own_text")], flags
+    assert "is Shared, which credits the vendor with part of it" in flags[0]["message"]
+    assert "CRM" not in flags[0]["message"]
+    # Advisory only -- must never block Apply or touch the classification.
     assert out["controls"][0]["classification"] == "shared"
     assert out["preview"]["problems"] == []
+
+
+def test_a_customers_duty_marks_a_provider_satisfies_row_and_not_a_shared_one(
+    admin_client, db_session
+):
+    """"Customer must" on a shared row is what shared means. It marked 14
+    of 21 and 15 of 18 rows of real answers, and nothing on the next run
+    of the same documents."""
+    seed = _seed_framework_and_control(db_session)
+    duty = "The customer must configure alert routing and review the alerts raised."
+    body = _valid_structured_body("disclaim-duty", seed["ctrl"].control_id)
+    body["controls"][0]["classification"] = "shared"
+    body["controls"][0]["coverage_basis"] = "customer_system"
+    body["controls"][0]["customer_action"] = duty
+    r = admin_client.post("/admin/products/import/dry-run-structured", json=body)
+    assert r.status_code == 200
+    assert r.json()["preview"]["disclaim_flags"] == []
+
+    body["controls"][0]["classification"] = "provider_satisfies"
+    r = admin_client.post("/admin/products/import/dry-run-structured", json=body)
+    assert r.status_code == 200
+    flags = r.json()["preview"]["disclaim_flags"]
+    assert [(f["row_index"], f["kind"]) for f in flags] == [(0, "own_text_duty")], flags
+    assert "says the customer has to do this" in flags[0]["message"]
+    assert "CRM" not in flags[0]["message"]
 
 
 def test_disclaim_flag_marks_the_same_wording_on_a_provider_satisfies_row(admin_client, db_session):

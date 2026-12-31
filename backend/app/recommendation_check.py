@@ -110,7 +110,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from .baseline_import import _disclaims_coverage
+from .baseline_import import own_text_disagrees
 
 # A shorter string, like a control's own name ("audit logging"), turns up
 # in nearly any document on the subject and proves only that the topic is
@@ -144,10 +144,7 @@ HELD_BACK_REASONS: dict[str, str] = {
         "Provider satisfies, on the customer's systems, with no verified citation "
         "from the vendor's documentation."
     ),
-    "H6": (
-        "The row's own text reads as a disclaim, but the recommendation is provider "
-        "satisfies."
-    ),
+    "H6": "The row's own text reads as a disclaim, but the recommendation credits the vendor.",
     "H8": "The row has a validation problem.",
 }
 
@@ -297,7 +294,7 @@ class RowFacts:
     """What `held_back` needs to know about one row. Each field is read
     by the reason named beside it."""
 
-    recommended_classification: str  # H4, H5, H6 (provider_satisfies only)
+    recommended_classification: str  # H4, H5, H6
     recommended_coverage_basis: str | None  # H3, H4, H5
     citations: tuple[CheckedCitation, ...]  # H2, H3, H5
     document_classification: str | None = None  # H1: the CRM's own value for this control
@@ -314,14 +311,17 @@ def held_back(row: RowFacts) -> tuple[str, ...]:
     the list's order. Empty means the classification may be bulk-accepted.
     A coverage basis never is, whatever this returns (section 5.4).
 
-    H6 is a note on the row, not protection (Jarrod, 2026-12-30). It
-    reads `provider_satisfies` rows only, and `provider_satisfies` is
-    not bulk-acceptable for any row (T.3), so H6 is only ever on a row
-    that was already held. It is not read on a `shared` row, because
-    saying what the vendor does not do is what shared responsibility
-    reads like: on one CRM it marked 2 rows of 18 on one run and 15 on
-    the next. Test:
-    `test_h6_reads_only_a_provider_satisfies_row`."""
+    H6 reads the row's own text by what a phrase means (Jarrod,
+    2026-12-31; `baseline_import.own_text_disagrees`). Text saying the
+    vendor does not do the thing is read on `shared` and
+    `provider_satisfies` rows. Text giving the customer a duty is read on
+    `provider_satisfies` rows only, because on a `shared` row that is
+    what shared means: read there, "customer must" held back 2 rows of 18
+    on one run of a CRM and 15 on the next. On a `shared` row H6 is a
+    guard: `shared` is bulk-acceptable (T.3) and H6 stops that. On a
+    `provider_satisfies` row it is a note, since that is never
+    bulk-accepted. Test: `test_h6_reads_a_denial_on_every_crediting_row_
+    and_a_customers_duty_on_provider_satisfies_only`."""
     verified = [c for c in row.citations if c.verified]
     cls, basis = row.recommended_classification, row.recommended_coverage_basis
     reasons = []
@@ -349,7 +349,7 @@ def held_back(row: RowFacts) -> tuple[str, ...]:
         and not any(c.from_vendor_documentation for c in verified)
     ):
         reasons.append("H5")
-    if cls == "provider_satisfies" and _disclaims_coverage(*row.row_texts):
+    if own_text_disagrees(cls, *row.row_texts) is not None:
         reasons.append("H6")
     if row.has_validation_problem:
         reasons.append("H8")
