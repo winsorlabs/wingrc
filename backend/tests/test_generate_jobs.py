@@ -60,8 +60,23 @@ def test_the_lifetimes_and_timeouts_are_written_out():
     assert generate_jobs.QUEUE_LIMIT == timedelta(hours=1)
     assert generate_jobs.FAILED_KEEP == timedelta(days=3)
     assert generate_jobs.RESULT_KEEP == timedelta(days=7)
-    assert generate_jobs.DOCUMENT_CALL_TIMEOUT == 600
+    assert generate_jobs.DOCUMENT_CALL_TIMEOUT == 750
     assert generate_jobs.PAGE_CALL_TIMEOUT == 120
+
+
+def test_the_document_calls_limit_lets_an_answer_reach_the_output_cap():
+    """The cap and the limit are one pair (generate_jobs.py's comment): an
+    answer the cap permits must be able to finish inside the limit at the
+    assumed worst rate. At 600 s and 49 tokens a second it could not. The
+    numbers are written out, so moving one alone fails here."""
+    from app.importers.document import _INGEST_MAX_TOKENS
+
+    assert _INGEST_MAX_TOKENS == 32768
+    assert generate_jobs.DOCUMENT_CALL_WORST_RATE == 45
+    assert generate_jobs.DOCUMENT_CALL_WORST_RATE < 49, "below the slowest rate observed"
+    needed = _INGEST_MAX_TOKENS / generate_jobs.DOCUMENT_CALL_WORST_RATE
+    assert 729 > needed > 728
+    assert generate_jobs.DOCUMENT_CALL_TIMEOUT >= needed
 
 
 def test_what_a_model_call_returned_survives_the_round_trip_exactly():
@@ -378,7 +393,7 @@ def test_a_failure_names_its_step_and_retry_resumes_without_paying_twice(
     assert job["failed_step"] == "Web page 2 of 2"
     assert "529" in job["error"]
     assert job["steps_done"] == 2 and job["retryable"] and job["inputs_kept"]
-    assert provider.timeouts == [600, 120, 120]
+    assert provider.timeouts == [750, 120, 120]
 
     r = admin_client.post(f"/admin/products/generate-jobs/{job_id}/retry")
     assert r.status_code == 200 and r.json()["status"] == "queued"

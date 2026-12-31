@@ -130,12 +130,24 @@ FAILED_KEEP = timedelta(days=3)
 RESULT_KEEP = timedelta(days=7)
 
 # Per model call, from live's measurements (connectors/ai.py says why).
-# The document call's was 300 s until it also returned a recommendation
-# per row (2026-12-29): that took 189 s for a 30-row CRM at 58 to 73
-# output tokens a second, and the output cap now allows about twice that
-# many rows (importers/document.py, _INGEST_MAX_TOKENS). 600 s is the cap
-# at the slowest rate seen: 32,768 / 58 = 565 s.
-DOCUMENT_CALL_TIMEOUT = 600.0
+#
+# The document call's limit and its output cap are one pair, not two
+# numbers (Jarrod, 2026-12-30):
+#
+#     limit >= cap / worst-case rate, with margin
+#     32,768 tokens (importers/document.py, _INGEST_MAX_TOKENS)
+#       / 45 tokens a second (DOCUMENT_CALL_WORST_RATE) = 729 s -> 750 s
+#
+# 45 is an assumption, set below every rate observed: 49, 58, 68 and 69
+# output tokens a second (docs/roadmap.md, "T.2's backend"). The limit
+# was 600 s, sized on 58, until a call ran at 49: at that rate an answer
+# the cap permits (663 s) would have been stopped before it could
+# finish, so the cap could not be reached. Change the cap and the limit
+# moves with it. A call observed slower than 45 means revisit the pair.
+# Test: test_the_document_calls_limit_lets_an_answer_reach_the_output_cap
+# (tests/test_generate_jobs.py).
+DOCUMENT_CALL_WORST_RATE = 45
+DOCUMENT_CALL_TIMEOUT = 750.0
 PAGE_CALL_TIMEOUT = 120.0
 
 STEP_DOCUMENTS = "Reading the documents"

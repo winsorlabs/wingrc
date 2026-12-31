@@ -1,4 +1,5 @@
 import type { ActivationChoice, ActivationPreview, ActivationResult, JudgedDecision, MoveVersionResult, ApiTokenRow, ArchivedEvidenceSection, AssetApproval, Assessment, AuditLogPage, AuthUser, BaselineControlDraft, BaselineImportPreview, BaselineImportResult, Contact, ControlStateRow, CreatedApiToken, DashboardData, EnvironmentData, DiagramUpload, DocumentIngestResult, DryRunResult, EvidenceRow, GenerateJob, EvidenceTaskRow, FetchUrlsResult, Framework, IntegrationConnector, InvitedUser, LiongardContactSelection, LiongardEnvironmentMapping, LiongardEnvironmentOption, LiongardIdentityListResult, LiongardImportResult, LiongardUnmapResult, MembershipGrantResult, MfaEnrollData, MspOrg, OnboardingStatus, Org, OrgProfile, PasswordResetIssued, PractitionerNotesUpdate, ProductDetail, ProductDocumentItem, ProductFootprintRow, AssetApprovalResult, LiongardSyncResultDetail, LiongardSyncResultRow, ProductLibraryItem, ProductMetaDraft, ProductPublishState, ProductRow, ProductVersionItem, RaciAssignmentRow, ReviewCycle, ReviewCycleDetail, ReviewCycleFlag, ReviewCycleReviewer, ScheduledJob, ScopeChange, SnapshotStatus, DeploymentWarnings, TlsExpiry, ScopeEntity, SessionRow, SprsSubmission, StatementRow, StepUpIn, SystemDescriptionData, UrlSuggestion, UserAccess, UserDirectoryEntry, UserRow, DocumentApprovalRow, DocumentRow, DocumentDetail, DocumentVersionRow, DocumentVersionDetail, DocumentDiff, DocumentHistory, DocumentSaveConflict, DocumentType, ListViewData, ListViewSummary, LibraryListDetail, LibraryListSaveConflict, LibraryListSummary, LibraryListVersion, ListImportReport, LibraryListCreate, ListTagEvent, AdoptResult, TakeTemplateResult, ListEvidenceCandidate, ListEvidenceLink, ListEvidenceStatus, ListLinkEvent, TagRemovalCheck, DocumentEvidenceCandidate, DocumentTagsAdded, SspConflict, SspDecisionIn, SspImportSummary, SspImportView, ResponsibilityChoice, ResponsibilityDecision } from "./types";
+import type { Recommendation } from "./lib/recommendation";
 
 const BASE = "/api";
 
@@ -1281,6 +1282,17 @@ export const api = {
   },
 
   getGenerateJob: (jobId: string) => send<GenerateJob>(`/admin/products/generate-jobs/${jobId}`, "GET"),
+  // What a generate recommended for each row (Tool Import T.2). Null when
+  // the generate has none (404): it ran before recommendations existed, or
+  // its result was dropped. Any other failure is thrown, not read as none.
+  getGenerateRecommendation: async (jobId: string): Promise<Recommendation | null> => {
+    try {
+      return await send<Recommendation>(`/admin/products/generate-jobs/${jobId}/recommendation`, "GET");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  },
   listGenerateJobs: () => send<GenerateJob[]>("/admin/products/generate-jobs", "GET"),
   cancelGenerateJob: (jobId: string) =>
     send<GenerateJob>(`/admin/products/generate-jobs/${jobId}/cancel`, "POST"),

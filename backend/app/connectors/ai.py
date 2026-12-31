@@ -155,8 +155,8 @@ def parse_settings(config: dict, credential: dict) -> AISettings:
 # 154 s on a larger CRM; a page call 34 s; suggest-urls 11 s. So the
 # generate job set 300 s for the document call (about twice the slowest
 # seen) and 120 s for a page (about 3.5 times). The document call's is
-# 600 s since it also returns a recommendation per row (generate_jobs.py,
-# DOCUMENT_CALL_TIMEOUT, says why). DEFAULT_TIMEOUT_SECONDS is
+# now derived from its output cap (generate_jobs.py,
+# DOCUMENT_CALL_TIMEOUT, has the arithmetic). DEFAULT_TIMEOUT_SECONDS is
 # for every other caller, all of them short calls behind a request.
 # tests/test_ai_connector.py holds the retry count and both statuses.
 #

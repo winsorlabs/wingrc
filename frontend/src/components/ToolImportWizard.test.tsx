@@ -8,7 +8,7 @@
 // coverage_basis renders as a flagged dropdown, picking a value and
 // re-checking clears the flag and unblocks Apply.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, GenerateInProgressError } from "../api";
 import type {
   BaselineControlDraft,
@@ -18,6 +18,7 @@ import type {
   ProductDetail,
   ProductMetaDraft,
 } from "../types";
+import type { Recommendation, RecommendedRow } from "../lib/recommendation";
 import { ToolImportWizard } from "./ToolImportWizard";
 
 vi.mock("../api", () => {
@@ -35,6 +36,7 @@ vi.mock("../api", () => {
       applyBaselineImport: vi.fn(),
       startBaselineGenerate: vi.fn(),
       getGenerateJob: vi.fn(),
+      getGenerateRecommendation: vi.fn(),
       cancelGenerateJob: vi.fn(),
       retryGenerateJob: vi.fn(),
       discardGenerateJob: vi.fn(),
@@ -78,6 +80,11 @@ function makeJob(overrides: Partial<GenerateJob> = {}): GenerateJob {
 function done(result: DocumentIngestResult): GenerateJob {
   return makeJob({ status: "succeeded", steps_done: 1, result, finished_at: new Date().toISOString() });
 }
+
+// A generate with no recommendation, unless a test says otherwise.
+beforeEach(() => {
+  vi.mocked(api.getGenerateRecommendation).mockResolvedValue(null);
+});
 
 afterEach(() => {
   cleanup();
@@ -712,5 +719,168 @@ describe("ToolImportWizard — yaml mode", () => {
     fireEvent.click(screen.getByRole("button", { name: /Preview Import/ }));
     expect(await screen.findByText("not asked: the customer owns it")).toBeTruthy();
     expect(screen.queryByText("Customer system")).toBeNull();
+  });
+});
+
+// Tool Import T.2: what the generate recommended is shown beside each row,
+// and nothing is taken from it (docs/PLAN-tool-import.md, section 7).
+function makeRecRow(overrides: Partial<RecommendedRow> = {}): RecommendedRow {
+  return {
+    row_index: 0,
+    control: ["AC.L2-3.1.1"],
+    classification: "shared",
+    coverage_basis: "customer_system",
+    reasoning: "The agent enforces the policy on each endpoint; the customer writes the policy.",
+    citations: [
+      { source: "crm.pdf", quote: "The agent enforces access policy on managed endpoints.", verified: true, outcome: "verified", claimed_label: "customer_systems" },
+    ],
+    held_back: [],
+    ...overrides,
+  };
+}
+
+function makeRec(rows: RecommendedRow[]): Recommendation {
+  return {
+    id: "rec-1",
+    generate_job_id: "job-1",
+    product_key: "newtool",
+    route: "documents",
+    model: "anthropic:test-model",
+    created_at: new Date().toISOString(),
+    applied_at: null,
+    sources: [{ id: "crm.pdf", kind: "document" }],
+    rows,
+  };
+}
+
+function rowText(index: number): string {
+  return document.querySelector(`[data-row-index="${index}"]`)?.textContent ?? "";
+}
+
+describe("ToolImportWizard — T.2: the recommendation column", () => {
+  const newTool = () => makePreview({ product_is_new: true, control_changes: [] });
+
+  // An earlier test closes the legend and the browser remembers it. A
+  // closed legend has no lines, so "no Recommendation line" would pass
+  // without looking.
+  beforeEach(() => window.localStorage.clear());
+
+  it("shows what was recommended beside the row, and puts none of it into the row", async () => {
+    vi.mocked(api.getGenerateRecommendation).mockResolvedValue(makeRec([makeRecRow()]));
+    await generate(newTool(), makeProduct(), [makeControlRow({ classification: "shared", coverage_basis: null })]);
+
+    await screen.findByRole("columnheader", { name: "Recommendation" });
+    expect(api.getGenerateRecommendation).toHaveBeenCalledWith("job-1");
+    const text = rowText(0);
+    expect(text).toContain("Who: Shared");
+    expect(text).toContain("Systems: Customer system");
+    expect(text).toContain("✓ Recommended");
+    expect(text).toContain("Read in: crm.pdf");
+    // The recommended coverage basis is shown, never chosen for the person.
+    const systems = screen.getByRole("combobox", { name: "On whose systems for row 0" }) as HTMLSelectElement;
+    expect(systems.value).toBe("");
+    // T.2 offers no way to take a recommendation.
+    expect(screen.queryByRole("button", { name: /accept/i })).toBeNull();
+    // The legend gains a line for the column it now has.
+    const legend = screen.getByRole("region", { name: "What each column asks" });
+    expect(legend.textContent).toContain("A recommendation is not an answer");
+  });
+
+  it("opens a held-back row with its reasons, and an unverified quote says it counts as no source", async () => {
+    vi.mocked(api.getGenerateRecommendation).mockResolvedValue(
+      makeRec([
+        makeRecRow(),
+        makeRecRow({
+          row_index: 1,
+          control: ["AC.L2-3.1.2"],
+          classification: "provider_satisfies",
+          citations: [
+            { source: "crm.pdf", quote: "Fully handled by the platform for you.", verified: false, outcome: "not_found", claimed_label: "vendor_platform" },
+          ],
+          held_back: [{ code: "H2", reason: "No source found: no citation, or none whose quote was found in its source." }],
+        }),
+      ])
+    );
+    await generate(newTool(), makeProduct(), [
+      makeControlRow({ classification: "shared", coverage_basis: "customer_system" }),
+      makeControlRow({ row_index: 1, control: ["AC.L2-3.1.2"], coverage_basis: "customer_system" }),
+    ]);
+
+    await screen.findByRole("columnheader", { name: "Recommendation" });
+    expect(rowText(1)).toContain("⚠ Held back: 1 reason to read this row");
+    expect(rowText(1)).toContain("No source found");
+    // Only the held-back row is open without a click.
+    const details = screen.getAllByRole("region", { name: "Recommendation" });
+    expect(details.length).toBe(1);
+    expect(details[0].textContent).toContain("Held back: No source found: no citation");
+    expect(details[0].textContent).toContain("Fully handled by the platform for you.");
+    expect(details[0].textContent).toContain("Unverified: this quote was not found in the source it names. It counts as no source.");
+    expect(details[0].textContent).toContain("That is the model's claim, and nothing checked it.");
+    expect(details[0].textContent).not.toContain("the quote is there");
+
+    fireEvent.click(screen.getByRole("button", { name: /1 is held back/ }));
+    expect(screen.queryByRole("textbox", { name: "Control(s) for row 0" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Control(s) for row 1" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show every row" }));
+    expect(screen.getByRole("textbox", { name: "Control(s) for row 0" })).toBeTruthy();
+  });
+
+  it("says when the row's answer is not the recommended one", async () => {
+    vi.mocked(api.getGenerateRecommendation).mockResolvedValue(makeRec([makeRecRow()]));
+    await generate(newTool(), makeProduct(), [makeControlRow({ classification: "shared", coverage_basis: null })]);
+    await screen.findByRole("columnheader", { name: "Recommendation" });
+    expect(rowText(0)).not.toContain("You chose");
+    fireEvent.change(screen.getByRole("combobox", { name: "On whose systems for row 0" }), { target: { value: "platform_only" } });
+    expect(rowText(0)).toContain("You chose: Platform only");
+    expect(rowText(0)).toContain("Systems: Customer system");
+  });
+
+  it("does not show a row a recommendation made for a different control", async () => {
+    vi.mocked(api.getGenerateRecommendation).mockResolvedValue(makeRec([makeRecRow()]));
+    await generate(newTool(), makeProduct(), [makeControlRow({ control: ["AC.L2-3.1.5"], classification: "shared" })]);
+    await screen.findByRole("columnheader", { name: "Recommendation" });
+    expect(rowText(0)).toContain("None shown: the recommendation was for AC.L2-3.1.1");
+    expect(rowText(0)).not.toContain("Who: Shared");
+  });
+
+  it("has no column, and no legend line, for a generate with no recommendation", async () => {
+    await generate(newTool(), makeProduct(), [makeControlRow()]);
+    await waitFor(() => expect(api.getGenerateRecommendation).toHaveBeenCalledWith("job-1"));
+    expect(screen.queryByRole("columnheader", { name: "Recommendation" })).toBeNull();
+    const legend = screen.getByRole("region", { name: "What each column asks" }).textContent ?? "";
+    expect(legend, "the legend must be open, or this proves nothing").toContain("Which requirement this row is about.");
+    expect(legend).not.toContain("Recommendation");
+  });
+
+  it("says so when the recommendations could not be loaded, and shows no column", async () => {
+    vi.mocked(api.getGenerateRecommendation).mockRejectedValue(new Error("500 Internal Server Error"));
+    await generate(newTool(), makeProduct(), [makeControlRow()]);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("recommendations could not be loaded (500 Internal Server Error)");
+    expect(screen.queryByRole("columnheader", { name: "Recommendation" })).toBeNull();
+  });
+
+  it("yaml mode has no recommendation column and never asks for one", async () => {
+    vi.mocked(api.dryRunBaselineImport).mockResolvedValue(makePreview());
+    render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} />);
+    selectFile(document.querySelector("input[type=file]")!);
+    fireEvent.click(screen.getByRole("button", { name: /Preview Import/ }));
+    await screen.findByRole("columnheader", { name: "On whose systems?" });
+    expect(screen.queryByRole("columnheader", { name: "Recommendation" })).toBeNull();
+    expect(api.getGenerateRecommendation).not.toHaveBeenCalled();
+  });
+
+  it("editing the current mapping, with no generate, never asks for one", async () => {
+    vi.mocked(api.getToolDetail).mockResolvedValue(makeProductDetail());
+    vi.mocked(api.previewStructuredBaselineImport).mockResolvedValue({
+      yaml: "product: {}\n",
+      preview: makePreview(),
+      product: makeProduct({ key: "rocketcyber" }),
+      controls: [makeControlRow({ coverage_basis: "customer_system" })],
+    });
+    render(<ToolImportWizard onClose={vi.fn()} onApplied={vi.fn()} editProductId="p1" />);
+    await screen.findByRole("textbox", { name: "Control(s) for row 0" });
+    expect(screen.queryByRole("columnheader", { name: "Recommendation" })).toBeNull();
+    expect(api.getGenerateRecommendation).not.toHaveBeenCalled();
   });
 });

@@ -8,8 +8,9 @@ not restate them. It reports what changed since the entry was written
 (2026-11-02) and designs what the entry leaves open. Code was read at
 `8381328`. Live counts were read on 2026-11-18 and are counts only.
 
-**T.1 built (2026-11-19, branch `tool-import-t1`); T.2 onward not
-started.** Jarrod answered §9 the same day (recorded there).
+**T.1 built (2026-11-19, branch `tool-import-t1`); T.2 built and
+benched (2026-12-30), its screen not yet deployed or walked; T.3 and T.4
+not started.** Jarrod answered §9 the same day (recorded there).
 
 **Before T.1: still nothing built (2026-11-19).** #122 merged this plan and no code.
 The wizard on live is the one §0 describes. Jarrod expected otherwise, so
@@ -391,6 +392,13 @@ are shown on the row as the reason to read it carefully (H3 and H5
 are about coverage; H7 was, until 2026-12-29). They no longer decide whether a coverage basis can
 be bulk-accepted, because none can.
 
+**The structural rules are the guard, and this list is a reading aid
+that fires rarely (Jarrod, 2026-12-30).** This section first
+described the list as what makes bulk accept safe. On real documents
+it marks few rows (`docs/roadmap.md`, "T.2's backend"). What protects
+is that no coverage basis and no `provider_satisfies` is ever
+bulk-accepted, whatever the list says.
+
 A classification is held back for any of these reasons, and the screen
 names which. There is no confidence score and none will be added. A
 number invites tuning and tells a reviewer nothing about why.
@@ -660,8 +668,18 @@ nearly every row is invalid.
       migration 0082) and its read route. The model call is streamed,
       with 32,768 output tokens and 600 s for the document call. Which
       pass verified a citation stays in the record and is not shown
-      (Jarrod). Owed: one real model call through the product's path,
-      and the wizard's column.
+      (Jarrod). On 2026-12-30 a real generate ran through the
+      worker (9,007 output tokens), and a synthetic call through
+      `run_completion` returned 19,921 tokens in 403 s, so an
+      answer past 16,384 arrives. That call ran at 49 tokens a
+      second, under the 58 the 600 s was sized from, so the limit
+      is now derived from the cap: 32,768 / an assumed 45 a second
+      = 729 s, set to 750 (Jarrod).
+    - **The wizard's column is built (2026-12-30, branch
+      `t2-wizard-column`):** shown beside each row, with reasons,
+      quotes and what the check found, and nothing filled in or
+      accepted (`docs/roadmap.md`, "T.2's screen"). Open: its deploy
+      and walk, and whether every row should open by default.
     - **Decided 2026-12-30 (Jarrod):** an uploaded document is
       counted as the vendor's and the upload does not ask, so H5
       marks a `provider_satisfies` row on the customer's systems

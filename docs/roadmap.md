@@ -20634,7 +20634,70 @@ document.**
   untouched.
 - **No walk:** nothing calls this check from a screen yet.
 
-**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. No screen shows it yet, and nothing can be accepted from it.** Open: one real model call through the product's path (below) and the wizard's column. What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+**T.2's backend, built and bench-verified 2026-12-29 (branch `t2-recommendations`): the document call returns a recommendation per row, the code checks it, and the result is kept as a record. The wizard shows it since 2026-12-30 ("T.2's screen", next), and nothing can be accepted from it.** Open: T.2's screen is benched and not yet deployed or walked. An answer of 19,921 output tokens has arrived through the streamed call, and the document call's limit is now 750 s, derived from the cap (below). What H6 reads and whose an uploaded document is were decided on 2026-12-30 (below).
+
+**T.2's screen, built and bench-verified 2026-12-30 (branch `t2-wizard-column`): the review table shows what the generate recommended beside each row. Nothing is taken from it.**
+
+- **The column.** For a draft loaded from a generate that has a record,
+  the table gains a Recommendation column between the two questions and
+  Source: the recommended answer to each question, *Recommended* or
+  *Held back: N reasons to read this row*, and which documents its
+  verified quotes were read in, or *No source found*. A summary line
+  above the table counts the held-back rows and filters to them.
+- **In the row's expansion:** the held-back reasons in the backend's
+  sentences, the reasoning, and each quote with its source and what the
+  check found. An unverified quote says it counts as no source. The
+  model's label is said as the model's claim.
+- **Nothing is filled in.** The recommended coverage basis is shown and
+  the row's own answer stays *to decide*. There is no accept control;
+  accepting is T.3. When a row's answer differs from the recommendation
+  it says *You chose: X*. That is compared on the screen, not stored:
+  provenance is T.3's.
+- **A recommendation follows its row.** It is matched by the row's
+  position in the generate's result and its controls. A row whose
+  controls were changed since says the recommendation was for another
+  control and shows none.
+- **No column where there is no record:** yaml mode, an edit of the
+  current mapping, and a generate from before recommendations (the
+  route's 404). A load that fails says so and shows no column; it is
+  not read as "none".
+- **No new text-on-background pair.** The column's text uses classes
+  already on the same backgrounds (the row and its expansion), so
+  nothing new was there to measure.
+- **Bench (wl-util-1, `wingrc_verify_t2w`, at `1a97f54` for the stack and
+  `f4fbc21` for the frontend; no backend file differs between them):**
+  - backend suite with the test database: 2488 passed, 103 skipped;
+  - frontend: 657 tests passed, build clean;
+  - ten frontend mutations in the clone the test container mounts, each
+    printed as made, caught and restored: an unfound quote reading as
+    found; an unknown outcome reading as found; a row shown another
+    control's recommendation; an unverified quote counted as a source;
+    *You chose* on an unanswered question; an unverified quote's label
+    saying the quote was checked; a held-back row not opening; a failed
+    load saying nothing; the legend's line with no column; the column
+    with no record.
+  - **the screen on real rows, with no model call:** the Datto RMM CRM
+    (live's copy, hash matched) queued as the route queues it, and one
+    pass of the product's worker with the model replaced by a saved
+    answer from 2026-12-29's measurement. The parse, the citation check
+    against the real document and the record are the product's. 21
+    rows; 4 held back (H2 on 3, H3 on 1), as the replay found; 20
+    unverified quotes on screen; *On whose systems?* asked on 19 rows
+    and unanswered on all 19; no accept button; Apply refused.
+  - Teardown: no volumes or networks added or removed; live untouched.
+- **Found on the bench and fixed:** an unverified quote's label line
+  said "the code checked only that the quote is there". It now says
+  nothing checked it.
+- **Seen on the bench, not changed, Jarrod's to decide: every row opens
+  by default on a fresh generate.** All 21 did. T.1 opens a row with a
+  problem or a disclaim flag, and after a generate 19 rows have *On
+  whose systems?* unanswered and 14 carry a disclaim flag. So "a
+  held-back row opens by default" (plan 5.1) distinguishes nothing
+  there; the summary line's filter is what finds the four.
+- **Not shown:** the screen against a generate made by a live model call
+  in this build; the route's own start (the bench queues without a
+  session); a research generate's rows, which have no recommendation
+  yet.
 
 **What was built.**
 - **The prompt** (`importers/document.py`). Every entry also returns a
@@ -20676,7 +20739,7 @@ document.**
 - **The settings:** output cap 32,768 (about 64 rows at 500 tokens a
   row; required, since Datto RMM's 30 rows took 84% of the old cap) and
   600 s for the document call (the cap at the slowest rate measured,
-  32,768 / 58 = 565 s).
+  32,768 / 58 = 565 s). **750 s since 2026-12-30,** below.
 
 **Decisions (Jarrod, 2026-12-30, on what the build proposed).**
 - **An uploaded document is counted as the vendor's, and the upload
@@ -20736,12 +20799,102 @@ document.**
 - **Teardown:** no volumes added or removed; live's five containers
   untouched.
 
-**Not done: a real model call through the product's path.** Every part
-of it has run except a real answer longer than 16,384 tokens arriving
-through `run_completion` in a worker's generate. It needs a key, which is
-Jarrod's to mint and enter by prompt on the host. Until then the cap and
-the 600 s are confirmed on the streamed call the measurement made and on
-this code with a fake SDK, not on the two together.
+**The structural rules are the guard; the held-back list is a reading
+aid that fires rarely (Jarrod, 2026-12-30).** The plan first described
+the list as what makes bulk accept safe. After this tuning it marks
+nothing on three of the four replayed runs. That is acceptable only
+because two rules that do not depend on any reason carry the
+protection: a coverage basis is never bulk-accepted, and
+`provider_satisfies` is never bulk-accepted. A row with no reason on it
+has not been checked by the list in any strong sense. It is a `shared`
+or `customer_owns` classification with a quote the code found.
+
+**Second bench (wl-util-1, `wingrc_verify_t2r`, at `3dd6f77`,
+2026-12-30), after the two decisions.**
+- **Suite with the test database, `WINGRC_AUDIT_COVERAGE=1`:** 2487
+  passed, 103 skipped, none failed; ruff clean. This is also the
+  bench's own run of the `[300, 120, 120]` correction. Until it, that
+  fix had been shown only by CI's `integration` job, a different
+  mechanism from the one that found it.
+- **Two mutations, made inside the container and restored, each
+  caught:** H6 read on a `shared` row again; an upload not counted as
+  the vendor's.
+- **The four saved runs replayed under the new rules:**
+
+  | Run | Rows | Held back, first build | Held back now |
+  |---|---|---|---|
+  | RocketCyber 1 | 18 | 2 | 0 |
+  | RocketCyber 2 | 18 | 15 | 0 |
+  | Datto RMM 1 | 21 | 16 | 4 (H2 on 3, H3 on 1) |
+  | Datto RMM 2 | 30 | 5 | 0 |
+
+  **These zeros are not evidence that the rules are right.** The rules
+  were chosen by looking at these four runs, so the replay is a test
+  whose cases come from the list under test (CLAUDE.md, "A test naming
+  a rule's cases writes them out itself"). It shows the code does what
+  was decided, and nothing more. H6 marks no row in any of the four.
+- **The first independent run under the new rules: one real Datto RMM
+  generate.** 18 rows: 13 `shared` on the customer's systems, 3
+  `provider_satisfies` with `platform_only`, 2 `customer_owns`. 58
+  citations, all verified (53 strict, 5 with hyphens dropped). **Held
+  back: 1 row of 18, by H3;** H2, H5, H6 and H8 on none. One run is
+  one run: the same document gave 21 and 30 rows on the draft prompt
+  and 18 here.
+
+**The real model calls: a generate through the worker, then a long
+answer through `run_completion`.**
+- **What ran:** the Datto RMM CRM (live's copy, hash matched), queued
+  by calling `generate_jobs.enqueue` as the route does, since the bench
+  has no user; the route itself was not exercised. The bench's worker
+  was stopped and the same service run as `wingrc worker` with an
+  observer that prints each call's usage when its stream ends, because
+  the product records no token count. `run_completion` was unchanged
+  and made the call. The key was a throwaway Jarrod entered by prompt.
+- **What it showed:** the call asked for 32,768 output tokens, a real
+  answer arrived through the streamed path, parsed, was checked, and
+  the job succeeded with its record in 133 s. 9,179 tokens in, 9,007
+  out, `end_turn`, 130.6 s (69 tokens a second).
+- **What it did not show: an answer longer than 16,384 tokens.** 9,007
+  is under the old cap, so the raised cap was asked for and not
+  needed. The product's prompt gave 18 rows where the draft gave up
+  to 30. The cap and the 600 s are still confirmed on the
+  measurement's streamed call and on this code with a fake SDK, not on
+  the two together, by this run.
+- **So a synthetic call asked for one directly (Jarrod's choice).**
+  Whether a response that size arrives through the streamed path is a
+  property of the call, not of the CRM. One call through
+  `run_completion` itself, at the document call's cap (32,768) and
+  timeout (600 s), asked for an 800-item list. **It returned: 19,921
+  output tokens, `end_turn`, 403.3 s**, 105,115 characters on 801
+  lines. An answer past 16,384 arrives through the product's streamed
+  call. It was not a generate: no document, no parse, no worker.
+- **That call ran at 49 tokens a second, slower than the 58 the 600 s
+  was sized from.** At 49 a full 32,768-token answer takes 663 s and
+  would be stopped by the limit. The Datto generate ran at 69. An
+  answer that fills the cap is about 64 rows, twice the largest seen,
+  so this is a margin that is thinner than stated, not a failure seen.
+- **The limit is now derived from the cap: 750 s (Jarrod, 2026-12-30).**
+  The cap and the limit were two independent numbers and this run
+  showed they contradicted each other: the cap permitted 32,768 tokens
+  and the limit stopped a call before that many could be produced at
+  the slowest rate observed. A limit that cannot be reached is the
+  nginx 300-second window again. So: limit = cap / an assumed
+  worst-case rate, with margin. Rates seen are 49, 58, 68 and 69; the
+  assumption is 45, below all of them; 32,768 / 45 = 729 s, so 750.
+  The arithmetic and the assumed rate are in the comment beside both
+  values (`generate_jobs.py`, `importers/document.py`), and
+  `test_the_document_calls_limit_lets_an_answer_reach_the_output_cap`
+  fails when one moves without the other. A call seen slower than 45
+  means revisit the pair. 750 s was not itself run against a model.
+  **Benched at `4e29c11`** (`wingrc_verify_t2r` again, no key): the
+  suite with the test database, 2488 passed, 103 skipped, none failed,
+  which is the bench's own run of the written-out `[750, 120, 120]`;
+  and two mutations made in the container, each caught and restored:
+  the limit back at 600 with the cap unchanged (3 tests), and the cap
+  doubled with the limit unchanged (2 tests). The pair's test failed
+  on both. Torn down with no volumes added or removed.
+- **Teardown:** no volumes added or removed; live's five containers
+  untouched. Jarrod revoked the key (2026-12-30, his word).
 
 **Two things the replay showed, both about the held-back list.** The
 table is H6 as first built, on every crediting row; it is why H6 was

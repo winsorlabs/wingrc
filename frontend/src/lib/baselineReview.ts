@@ -19,6 +19,12 @@ export const COLUMN_HELP = {
   source:
     "Where this row came from: the uploaded document, or a web page that research added. A web " +
     "page can add a row; it never overrides a control the CRM disclaims.",
+  recommendation:
+    "What the generate recommends for each question, and where it read it. A recommendation is " +
+    "not an answer: nothing is filled in or accepted from it, and “On whose systems?” is always " +
+    "yours to choose. Held back means the code found a reason to read the row closely; the " +
+    "reasons open with the row. A quote marked unverified was not found in the document it " +
+    "names, and counts as no source.",
   covers:
     "How many of the control's objectives this row credits, and how many evidence items it asks " +
     "for. Open the row to change them.",

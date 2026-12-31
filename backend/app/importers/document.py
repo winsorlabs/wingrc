@@ -73,6 +73,11 @@ _MAX_INPUT_CHARS = 600_000
 # 16,384 it replaces held about 32, and Datto RMM alone has 30, so the
 # raise is required, not headroom. A response that reaches the cap is
 # refused as cut off (connectors/ai.py), never parsed.
+#
+# The call's time limit is derived from this number: 32,768 tokens at an
+# assumed worst 45 a second is 729 s, so 750 s (generate_jobs.py,
+# DOCUMENT_CALL_TIMEOUT, has the arithmetic). Raising this without
+# raising that makes a cap no answer can reach, and a test fails.
 _INGEST_MAX_TOKENS = 32768
 
 # A model that returns hundreds of citations for one entry is not citing.

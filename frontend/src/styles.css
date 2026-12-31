@@ -2704,6 +2704,17 @@ input[type="text"]:focus { border-color: var(--primary); box-shadow: 0 0 0 2px r
 .row-expansion-problems { margin: 0 0 0.5rem; padding-left: 1.1rem; }
 .row-expansion-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 0.6rem 0.9rem; font-size: 0.78rem; align-items: start; }
 .row-expansion-evidence { grid-column: 1 / -1; }
+/* Tool Import T.2's recommendation column. Layout only: every text colour
+   here is one already used on these same backgrounds (the table cell and
+   the row expansion), so no new text-on-background pair is introduced. */
+.recommendation-summary { margin-bottom: 0.6rem; font-size: 0.82rem; }
+.recommendation-cell { display: flex; flex-direction: column; gap: 0.15rem; font-size: 0.78rem; min-width: 13rem; }
+.recommendation-q { font-weight: 600; }
+.recommendation-detail { margin: 0 0 0.7rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--border); font-size: 0.78rem; }
+.recommendation-detail-title { font-weight: 600; margin-bottom: 0.3rem; }
+.recommendation-reasoning { margin: 0 0 0.4rem; max-width: 70rem; }
+.recommendation-citations { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.45rem; }
+.recommendation-citations blockquote { margin: 0 0 0.15rem; padding-left: 0.6rem; border-left: 3px solid var(--border); max-width: 70rem; }
 .row-expansion-evidence .evidence-mini-row input[type="text"]:first-child { flex: 3 1 16rem; min-width: 10rem; width: auto; }
 .row-expansion-evidence .evidence-mini-row input[type="text"] { flex: 1 1 8rem; min-width: 6rem; width: auto; }
 .row-expansion-evidence .evidence-mini-row select { flex: none; width: auto; }
