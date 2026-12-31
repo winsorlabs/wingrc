@@ -56,7 +56,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import generate_jobs, recommendations
+from .. import baseline_provenance, generate_jobs, recommendations
 from ..ai import get_ai_provider
 from ..ai.none_ import NOT_CONFIGURED_MESSAGE, NullProvider
 from ..audit import log_event
@@ -256,6 +256,10 @@ class ImportApplyOut(BaseModel):
     version_number: int | None = None
     version_created: bool = False
     removed_controls: list[str] = Field(default_factory=list)
+    # How the rows just written are recorded as decided: decided_how to a
+    # count, "not_recorded" for none (baseline_provenance.py). Empty when
+    # no version was written.
+    decided: dict[str, int] = Field(default_factory=dict)
 
 
 class EvidenceDraftOut(BaseModel):
@@ -904,6 +908,7 @@ def import_dry_run(
 def import_apply(
     file: UploadFile = File(...),
     generate_job_id: str = Form(""),
+    decisions: str = Form(""),
     session: Session = Depends(get_session),
     storage: StorageClient = Depends(get_storage_client),
     current_user: CurrentUser = Depends(require_role("msp_admin", "consultant_admin")),
@@ -918,6 +923,13 @@ def import_apply(
     tool's attached documents, as the wizard's own upload made them
     before, and the job's copies are deleted (generate_jobs.py). The YAML
     applied is the reviewed one, never the job's stored result.
+
+    `decisions` says, row by row, how the row was decided
+    (baseline_provenance.py, Tool Import T.3). The server checks each
+    claim against the recommendation it holds for the named generate and
+    refuses the apply, writing nothing, when one does not hold: a 422
+    whose detail lists each refused row with its reason. Who decided is
+    the session's user, never a field in the body.
     """
     job: BaselineGenerateJob | None = None
     if generate_job_id.strip():
@@ -957,7 +969,51 @@ def import_apply(
                 f"not {applying_key or 'this key'}.",
             )
 
-    result = _apply_baseline_import(session, data, ctrl_lookup, fw)
+    try:
+        claims = baseline_provenance.parse_claims(decisions)
+    except baseline_provenance.ClaimsError as exc:
+        raise HTTPException(status_code=422, detail={"problems": [str(exc)]}) from exc
+    rec = recommendations.for_job(session, job.id) if job is not None else None
+    row_decisions, refused, claim_problems = baseline_provenance.decide(
+        controls=[c for c in (data.get("controls") or []) if isinstance(c, dict)],
+        claims=claims,
+        from_generate=job is not None,
+        recommendation_id=rec.id if rec is not None else None,
+        recommended_rows=rec.rows if rec is not None else None,
+    )
+    if refused or claim_problems:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "problems": claim_problems
+                + [
+                    f"Row {r.row_index + 1} ({', '.join(r.control) or 'no control'}): {r.reason}"
+                    + (
+                        " " + " ".join(recommendations.HELD_BACK_REASONS[c] for c in r.held_back)
+                        if r.held_back
+                        else ""
+                    )
+                    for r in refused
+                ],
+                "refused": [
+                    {
+                        "row_index": r.row_index,
+                        "control": list(r.control),
+                        "code": r.code,
+                        "reason": r.reason,
+                        "held_back": [
+                            {"code": c, "reason": recommendations.HELD_BACK_REASONS[c]}
+                            for c in r.held_back
+                        ],
+                    }
+                    for r in refused
+                ],
+            },
+        )
+
+    result = _apply_baseline_import(
+        session, data, ctrl_lookup, fw, decisions=row_decisions, decided_by=current_user.id
+    )
     # Looked up by the normalized key _seed_product actually wrote under,
     # not the raw data["product"]["key"] -- they can differ only in case
     # (e.g. "DattoRMM" normalizes to "dattormm"), but an exact-match .one()
@@ -984,6 +1040,10 @@ def import_apply(
             "version_number": result["version_number"],
             "version_created": result["version_created"],
             "removed_controls": result["removed"],
+            # How the rows written are recorded as decided, and against
+            # which recommendation (baseline_provenance.py).
+            "decided": result["decided"],
+            "recommendation_id": str(rec.id) if rec is not None else None,
         },
         context={"via": "api"},
         actor=str(current_user.id),
@@ -1022,6 +1082,7 @@ def import_apply(
         version_number=result["version_number"],
         version_created=result["version_created"],
         removed_controls=result["removed"],
+        decided=result["decided"],
     )
 
 

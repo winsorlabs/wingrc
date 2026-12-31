@@ -462,9 +462,13 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
     try {
       // Naming the generate closes it; the server attaches a documents
       // generate's files to the tool, as this screen used to upload them.
+      // The editor's rows are a person's, not a file's, so it sends a
+      // decisions list: empty, because nothing here accepts a
+      // recommendation yet (T.3). A yaml upload sends none.
       const result = await api.applyBaselineImport(
         submitFile,
-        mode === "documents" && draftJobId ? draftJobId : undefined
+        mode === "documents" && draftJobId ? draftJobId : undefined,
+        mode === "documents" ? "[]" : undefined
       );
       setApplied(result);
     } catch (e) {

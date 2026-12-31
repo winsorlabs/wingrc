@@ -235,6 +235,8 @@ describe("ToolImportWizard — valid re-import with active tenants", () => {
     fireEvent.click(screen.getByRole("button", { name: /Apply Import/ }));
 
     await waitFor(() => expect(api.applyBaselineImport).toHaveBeenCalled());
+    // An uploaded file makes no claim about how its rows were decided.
+    expect(api.applyBaselineImport).toHaveBeenCalledWith(expect.any(File), undefined, undefined);
     await screen.findByText(/Imported 1 baseline control/);
   });
 });
@@ -364,7 +366,7 @@ describe("ToolImportWizard — generate from vendor documents (per-control table
     await waitFor(() => expect(api.startBaselineGenerate).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: /Apply Import/ }));
 
-    await waitFor(() => expect(api.applyBaselineImport).toHaveBeenCalledWith(expect.any(File), "job-1"));
+    await waitFor(() => expect(api.applyBaselineImport).toHaveBeenCalledWith(expect.any(File), "job-1", "[]"));
     expect(api.uploadToolDocument).not.toHaveBeenCalled();
   });
 

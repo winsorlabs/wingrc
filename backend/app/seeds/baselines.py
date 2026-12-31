@@ -35,7 +35,8 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..baseline_provenance import ACCEPTED, RowDecision
 from ..models import (
     BaselineControl,
     BaselineEvidenceSpec,
@@ -203,8 +205,20 @@ def _seed_product(
     data: dict,
     *,
     reset_published: bool = False,
+    decisions: Mapping[int, RowDecision] | None = None,
+    decided_by: uuid.UUID | None = None,
 ) -> dict:
     """Upsert one product's metadata, and version its control mapping.
+
+    decisions: how each entry of data["controls"] was decided, by its
+    position (baseline_provenance.decide). None is a file nobody made a
+    claim about, which is what this module's own callers seed: every row
+    `authored_in_file`. A row whose classification and coverage basis are
+    unchanged from the current version, and that is not newly accepted
+    from a recommendation, keeps the provenance it had, whatever it was:
+    a bulk-accepted row stays bulk-accepted until someone changes what
+    was accepted. Test: tests/test_baseline_provenance.py,
+    `test_an_unchanged_rows_provenance_is_copied_forward`.
 
     reset_published: False for this module's own callers (the CLI seeding
     git-tracked baseline files at deploy time -- a lower-stakes trust
@@ -299,7 +313,12 @@ def _seed_product(
     incoming_by_control: dict[uuid.UUID, dict[str, Any]] = {}
     missing: list[str] = []
 
-    for entry in data.get("controls", []):
+    for entry_index, entry in enumerate(data.get("controls", [])):
+        decision = (
+            RowDecision("authored_in_file")
+            if decisions is None
+            else decisions.get(entry_index, RowDecision(None))
+        )
         # "control" can be a single string or a list (e.g. the IA batch)
         ctrl_ids = entry["control"]
         if isinstance(ctrl_ids, str):
@@ -323,6 +342,7 @@ def _seed_product(
                 "note": entry.get("note"),
                 "scope_note": entry.get("scope_note"),
                 "batch_group_id": batch_id,
+                "decision": decision,
                 "evidence": [
                     (ev["artifact"], ev["type"], ev.get("kb"))
                     for ev in (entry.get("evidence") or [])
@@ -352,6 +372,8 @@ def _seed_product(
 
     bcs_written = 0
     specs_written = 0
+    # decided_how -> rows written with it, "not_recorded" for NULL.
+    decided: dict[str, int] = {}
 
     if needs_new_version:
         next_version_number = (
@@ -369,8 +391,39 @@ def _seed_product(
         if reset_published and current_version is not None:
             product.is_published = False
 
+        decided_at = datetime.now(UTC)
         for ctrl_uuid, row in incoming_by_control.items():
+            decision: RowDecision = row["decision"]
+            old_bc = existing_bcs_by_control.get(ctrl_uuid)
+            if (
+                old_bc is not None
+                and decision.how not in ACCEPTED
+                and old_bc.classification == row["classification"]
+                and (
+                    row["classification"] == "customer_owns"
+                    or old_bc.coverage_basis == row["coverage_basis"]
+                )
+            ):
+                provenance = {
+                    "decided_how": old_bc.decided_how,
+                    "decided_by": old_bc.decided_by,
+                    "decided_at": old_bc.decided_at,
+                    "recommendation_id": old_bc.recommendation_id,
+                    "accepted_citations": old_bc.accepted_citations,
+                }
+            else:
+                provenance = {
+                    "decided_how": decision.how,
+                    "decided_by": decided_by if decision.how is not None else None,
+                    "decided_at": decided_at if decision.how is not None else None,
+                    "recommendation_id": decision.recommendation_id,
+                    "accepted_citations": decision.citations,
+                }
+            decided[provenance["decided_how"] or "not_recorded"] = (
+                decided.get(provenance["decided_how"] or "not_recorded", 0) + 1
+            )
             bc = BaselineControl(
+                **provenance,
                 product_id=product.id,
                 baseline_version_id=new_version.id,
                 control_id=ctrl_uuid,
@@ -409,4 +462,5 @@ def _seed_product(
         "product_key": product_key,
         "version_number": version_number,
         "version_created": needs_new_version,
+        "decided": decided,
     }

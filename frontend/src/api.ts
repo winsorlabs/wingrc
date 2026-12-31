@@ -1249,10 +1249,19 @@ export const api = {
 
   // generateJobId: the generate the reviewed YAML came from, which applying
   // closes (its documents become the tool's attached documents).
-  applyBaselineImport: async (file: File, generateJobId?: string): Promise<BaselineImportResult> => {
+  // decisions: how each row was decided, as JSON (backend/app/
+  // baseline_provenance.py). Left out for an uploaded yaml file, which the
+  // server records as authored in a file. The wizard's own editor sends a
+  // list, empty until it has an accept control (Tool Import T.3).
+  applyBaselineImport: async (
+    file: File,
+    generateJobId?: string,
+    decisions?: string
+  ): Promise<BaselineImportResult> => {
     const form = new FormData();
     form.append("file", file);
     if (generateJobId) form.append("generate_job_id", generateJobId);
+    if (decisions !== undefined) form.append("decisions", decisions);
     const r = await fetch(`${BASE}/admin/products/import/apply`, { method: "POST", body: form });
     if (!r.ok) {
       const body = await r.json().catch(() => ({}));
