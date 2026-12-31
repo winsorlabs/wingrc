@@ -19770,11 +19770,13 @@ was lost when a deploy recreated nginx under it).
   field's text and its content. It does not start without that address,
   and refuses one that does not name `wingrc.us`, because a link to the
   other zone would be this failure with a link on it. The address names
-  an account, so it is not in the repo. **Open: setting it in live's
-  `.env` is Jarrod's**, and until it is set `renew.sh` stops at its
-  first line, before certbot. The address's exact form at DNSimple is
-  not something `claude` can read; the check asks only that it is https
-  and has `/wingrc.us` in its path.
+  an account, so it is not in the repo. **Set in live's `.env` by
+  Jarrod on 2026-12-31** (one line; `claude` counted it by name and ran
+  the script's own shape check on its value, which passed, without
+  printing it). Unset, `renew.sh` stops at its first line, before
+  certbot. The address's exact form at DNSimple is not something
+  `claude` can read; the check asks only that it is https and has
+  `/wingrc.us` in its path.
 - **Fix 2, the two states told apart.** A name that every nameserver
   answers NXDOMAIN for stops the run after `TLS_ABSENT_SECONDS`, saying
   the name exists nowhere and that the likely cause is the wrong zone or
@@ -19808,6 +19810,28 @@ was lost when a deploy recreated nginx under it).
   which no longer exists: it stopped in 32 s with a 20 s limit, with the
   message. **Not shown: a whole renewal with these scripts.** The next
   one is due from 2027-02-28, and is the walk.
+- **Walked as far as it can be without issuing a certificate (Jarrod,
+  on live, 2026-12-31 20:47 UTC): `renew.sh` with the address set and
+  nothing due.** It was deployed in `41bd649`. As he reported it:
+  - certbot said the certificate is not yet due for renewal (expires
+    2027-03-30), skipped it, attempted no renewal and asked for no
+    records;
+  - both names served `58:38:72:0F...` before and after the nginx
+    reload;
+  - `check-expiry.sh` said ok on both, 88 days left.
+
+  Read on the host by `claude` afterwards, not from his report: both
+  names serve the same `58:38:72:0F...` fingerprint, `check-expiry.sh`
+  prints ok for both with 88 days left (notAfter 2027-03-30 19:57:40
+  GMT), and nginx had not restarted.
+  - **Not walked: the refusal on live.** The address was already set
+    when he ran it, and the step that shows the refusal without
+    touching `.env` (a run with a bad address in the environment) did
+    not reach him. The refusal is shown by the tests only.
+- **Open, and only the next real renewal closes it:** that the link
+  takes him to the right zone, that a name no nameserver has stops the
+  run at five minutes, and that a new certificate is issued and served.
+  Due from 2027-02-28.
 - **What this argues for:** revisiting scoped DNSimple tokens. With a
   single-zone token nobody chooses a zone by hand at all. Whether this
   plan offers them is Jarrod's to read (Account › Access tokens); the
