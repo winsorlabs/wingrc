@@ -140,6 +140,7 @@ def test_web_proposal_conflicting_with_customer_owns_crm_entry_is_flagged_not_ad
     assert summary.conflicts_flagged == 1
     assert len(flags) == 1
     assert flags[0].row_index == 0
+    assert flags[0].kind == "research_conflict"
     assert "docs.vendor.com/sso" in flags[0].message
     assert "IA.L2-3.5.1" in flags[0].message
 

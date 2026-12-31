@@ -226,6 +226,7 @@ class RowProblemOut(BaseModel):
 class DisclaimFlagOut(BaseModel):
     row_index: int
     message: str
+    kind: str = "own_text"
 
 
 class ImportPreviewOut(BaseModel):
@@ -1112,7 +1113,7 @@ def _preview_out(preview) -> ImportPreviewOut:
             for p in preview.row_problems
         ],
         disclaim_flags=[
-            DisclaimFlagOut(row_index=f.row_index, message=f.message)
+            DisclaimFlagOut(row_index=f.row_index, message=f.message, kind=f.kind)
             for f in preview.disclaim_flags
         ],
         current_version_number=preview.current_version_number,

@@ -477,11 +477,15 @@ def test_dry_run_structured_blank_control_field_still_returns_the_row(admin_clie
 # ---------------------------------------------------------------------------
 
 
-def test_disclaim_flag_catches_the_real_rocketcyber_wording(admin_client, db_session):
-    """Ground truth: the exact phrasing from the real RocketCyber ingestion
-    run that produced two shared-classified entries whose own note read as
-    a full disclaim (docs/roadmap.md's own plausibility-review writeup for
-    that slice) -- this is the actual case this check exists to catch."""
+def test_disclaim_flag_no_longer_marks_the_real_wording_on_a_shared_row(admin_client, db_session):
+    """The case this check was written for: the exact phrasing from the
+    real RocketCyber ingestion run that produced two shared-classified
+    entries whose own note read as a full disclaim. Since 2026-12-31
+    (Jarrod) the marker reads provider_satisfies rows only, so this row is
+    NOT marked. That is the recorded cost of the narrowing, kept here as a
+    test so that the loss is a decision somebody can read, not a gap: on a
+    shared row the phrases marked 14 of 21 and 15 of 18 rows of real
+    answers (docs/roadmap.md, "The disclaim marker")."""
     seed = _seed_framework_and_control(db_session)
     body = _valid_structured_body("disclaim-test", seed["ctrl"].control_id)
     body["controls"][0]["classification"] = "shared"
@@ -492,17 +496,37 @@ def test_disclaim_flag_catches_the_real_rocketcyber_wording(admin_client, db_ses
     r = admin_client.post("/admin/products/import/dry-run-structured", json=body)
     assert r.status_code == 200
     out = r.json()
-    flags = out["preview"]["disclaim_flags"]
-    assert any(f["row_index"] == 0 for f in flags), flags
-    # Advisory only -- must never block Apply or touch the classification.
+    assert out["preview"]["disclaim_flags"] == []
     assert out["controls"][0]["classification"] == "shared"
+    assert out["preview"]["problems"] == []
+
+
+def test_disclaim_flag_marks_the_same_wording_on_a_provider_satisfies_row(admin_client, db_session):
+    seed = _seed_framework_and_control(db_session)
+    body = _valid_structured_body("disclaim-test-1b", seed["ctrl"].control_id)
+    body["controls"][0]["classification"] = "provider_satisfies"
+    body["controls"][0]["coverage_basis"] = "customer_system"
+    body["controls"][0]["note"] = (
+        "Kaseya explicitly states it does not implement or enforce this control."
+    )
+    r = admin_client.post("/admin/products/import/dry-run-structured", json=body)
+    assert r.status_code == 200
+    out = r.json()
+    flags = out["preview"]["disclaim_flags"]
+    assert [f["row_index"] for f in flags] == [0], flags
+    assert flags[0]["kind"] == "own_text"
+    # It says what was read: the row's text, never the vendor's document.
+    assert "row's own text" in flags[0]["message"]
+    assert "CRM" not in flags[0]["message"]
+    # Advisory only -- must never block Apply or touch the classification.
+    assert out["controls"][0]["classification"] == "provider_satisfies"
     assert out["preview"]["problems"] == []
 
 
 def test_disclaim_flag_catches_the_second_real_wording(admin_client, db_session):
     seed = _seed_framework_and_control(db_session)
     body = _valid_structured_body("disclaim-test-2", seed["ctrl"].control_id)
-    body["controls"][0]["classification"] = "shared"
+    body["controls"][0]["classification"] = "provider_satisfies"
     body["controls"][0]["coverage_basis"] = "customer_system"
     body["controls"][0]["customer_action"] = (
         "The vendor does not manage or enforce the customer's chosen configurations."

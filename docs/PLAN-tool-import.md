@@ -523,8 +523,9 @@ in the slice that adds it (CLAUDE.md).
 From §0. Today each invalid row prints its full validation message, and
 nearly every row is invalid.
 - **One banner above the table** gives the counts in words, each a
-  filter: "12 rows need *On whose systems?* answered · 2 rows have a
-  control the CRM disclaims · 1 row has an unknown control". The
+  filter: "12 rows need *On whose systems?* answered · 2 rows say the
+  provider satisfies a control, with text of their own saying the vendor
+  doesn't cover it · 1 row has an unknown control". The
   backend's `controls[N].field` messages never reach the screen as text.
 - **Each affected row carries a short marker** in the front row, naming
   what it needs ("Answer: on whose systems?"), not the rule.
@@ -537,8 +538,12 @@ nearly every row is invalid.
   to-decide shows that as a count in the banner, not as a red table.
 - **Apply stays refused** while anything is undecided or wrong, as now.
   The banner says what stands between the person and Apply.
-- A disclaim flag stays advisory, as now (`disclaimFlag`), and is never
-  counted as blocking.
+- A disclaim flag stays advisory, as now (`disclaimFlags`), and is never
+  counted as blocking. Since 2026-12-31 it is raised on
+  `provider_satisfies` rows only, as H6 is, and its words say what was
+  read: the row's own text, never "the CRM" (`docs/roadmap.md`, "The
+  disclaim marker reads `provider_satisfies` rows only"). The research
+  merge's flag is a second kind with its own words and count.
 
 ## 6. What does not change
 

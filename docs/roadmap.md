@@ -20790,9 +20790,53 @@ document.**
     no longer repeats them;
   - unchanged in the closed row: both questions, the recommended answer
     to each, where the quotes were read, and the Needs column's words.
-  - **Not changed, and a gap by the same test:** a disclaim flag's
-    closed row says only *CRM disclaims this*; its sentence is in the
-    expansion.
+  - **Not changed then, and a gap by the same test:** a disclaim flag's
+    closed row said only *CRM disclaims this*; its sentence is in the
+    expansion. Jarrod's answer (2026-12-31) was not to add the sentence
+    but to fix the marker first: next bullet.
+- **The disclaim marker reads `provider_satisfies` rows only, and says
+  what it read (Jarrod, 2026-12-31; branch `t1-disclaim-marker`).** The
+  marker is `preview.disclaim_flags` (`baseline_import.build_preview`),
+  the same phrase check H6 used. H6 was narrowed on 2026-12-30 and the
+  marker was not. Measured before the change, on the six saved answers
+  (the product's parse and `_disclaims_coverage`, no model call; the
+  14 agrees with what the bench's screen showed for that answer):
+
+  | Saved answer | Rows | `shared` | `provider_satisfies` | Marked before | Marked after |
+  |---|---|---|---|---|---|
+  | RocketCyber, base, 17:18 | 18 | 16 | 0 | 4 | 0 |
+  | RocketCyber, base, 17:21 | 18 | 16 | 0 | 3 | 0 |
+  | RocketCyber, rec, 17:20 | 18 | 15 | 1 | 2 | 0 |
+  | RocketCyber, rec, 17:24 | 18 | 16 | 0 | 15 | 0 |
+  | Datto RMM, rec, 18:08 | 21 | 14 | 5 | 14 | 0 |
+  | Datto RMM, rec, 18:11 | 30 | 23 | 5 | 5 | 0 |
+
+  - **The swing is one phrase.** "customer must" marked 15 rows of one
+    RocketCyber answer and 14 of one Datto RMM answer, and none in the
+    other four. Same documents, different wording by the model.
+  - **The cost, measured and accepted:** after the change the marker
+    shows on no row of any of the six. That includes the case the check
+    was written for (2026-09-16): a `shared` row whose text says the
+    vendor "does not implement" the control. One such row is in three of
+    the six answers (all RocketCyber), and it is no longer marked. A row marked `shared`
+    that should be `customer_owns` loses this hint.
+    `test_disclaim_flag_no_longer_marks_the_real_wording_on_a_shared_row`
+    holds the decision.
+  - **Not changed:** `_disclaims_coverage` and its phrases, and the
+    research merge, which still reads every row: a web page never
+    overrides a row whose text disclaims, `shared` included.
+  - **The words.** The check reads the row's own text, which after a
+    generate the model wrote, so *CRM disclaims this* claimed a source
+    nobody read. The closed row now says *Check: its own text says the
+    vendor doesn't cover this*, and the sentence in the expansion says
+    the check read the row's text and not the vendor's document. The
+    banner's count is reworded the same way.
+  - **Found while rewording:** the research merge's flag (a web page's
+    proposal that was not added) reached the screen through the same
+    list and so carried the same marker. A flag now says which check
+    raised it (`kind`), and that one reads *Check: a web page's proposal
+    was not added*, with its own count in the banner. Its sentence, and
+    when it is raised, are unchanged.
 - **Not shown:** the screen against a generate made by a live model call
   in this build; the route's own start (the bench queues without a
   session); a research generate's rows, which have no recommendation
