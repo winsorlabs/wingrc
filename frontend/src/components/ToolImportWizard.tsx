@@ -170,8 +170,10 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   // real draft onBlur. Keyed "<row_index>:<field>" ("product:<field>" for
   // product-level list fields).
   const [listText, setListText] = useState<Record<string, string>>({});
-  // A row's expansion: open by default when the row has a problem or a
-  // disclaim flag (PLAN-tool-import 5.1, 5.8); a person's toggle wins.
+  // A row's expansion is closed until a person opens it (Jarrod,
+  // 2026-12-30; PLAN-tool-import 5.1). It used to open on a problem, a
+  // disclaim flag or a held-back recommendation, and after a real generate
+  // that was all 21 rows. What a row asks is said in the row itself.
   const [openRows, setOpenRows] = useState<Record<number, boolean>>({});
   // The banner's filter: a problem kind, "_disclaim", or null for every row.
   const [rowFilter, setRowFilter] = useState<string | null>(null);
@@ -591,16 +593,8 @@ export function ToolImportWizard({ onClose, onApplied, editProductId, jobId }: P
   const showRecommendations = mode === "documents" && recommendation !== null;
   const heldRows = recommendation && draft ? heldBackRows(recommendation, draft.controls) : [];
 
-  // A held-back row opens by default too: those are the rows a person
-  // reads (PLAN-tool-import 5.1).
   function isRowOpen(rowIndex: number) {
-    const chosen = openRows[rowIndex];
-    if (chosen !== undefined) return chosen;
-    return (
-      !!preview?.row_problems.some((p) => p.row_index === rowIndex) ||
-      !!disclaimFlag(rowIndex) ||
-      heldRows.includes(rowIndex)
-    );
+    return openRows[rowIndex] === true;
   }
 
   function rowShown(rowIndex: number) {

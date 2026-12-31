@@ -105,12 +105,9 @@ describe("what a cell says", () => {
     expect(sourcesLine(row())).toBe("No source found");
   });
 
-  it("counts the reasons a row is held back", () => {
+  it("says whether a row is held back", () => {
     expect(stateText(row())).toBe("Recommended");
-    expect(stateText(row({ held_back: [{ code: "H2", reason: "x" }] }))).toBe("Held back: 1 reason to read this row");
-    expect(
-      stateText(row({ held_back: [{ code: "H2", reason: "x" }, { code: "H5", reason: "y" }] }))
-    ).toBe("Held back: 2 reasons to read this row");
+    expect(stateText(row({ held_back: [{ code: "H2", reason: "x" }] }))).toBe("Held back:");
   });
 
   it("notes a chosen answer only when there is one and it differs", () => {

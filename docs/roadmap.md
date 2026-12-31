@@ -20695,12 +20695,27 @@ document.**
 - **Found on the bench and fixed:** an unverified quote's label line
   said "the code checked only that the quote is there". It now says
   nothing checked it.
-- **Seen on the bench, not changed, Jarrod's to decide: every row opens
-  by default on a fresh generate.** All 21 did. T.1 opens a row with a
-  problem or a disclaim flag, and after a generate 19 rows have *On
-  whose systems?* unanswered and 14 carry a disclaim flag. So "a
-  held-back row opens by default" (plan 5.1) distinguishes nothing
-  there; the summary line's filter is what finds the four.
+- **Seen on the bench: every row opened by default on a fresh
+  generate.** All 21 did. T.1 opened a row with a problem or a disclaim
+  flag, and after a generate 19 rows have *On whose systems?* unanswered
+  and 14 carry a disclaim flag. So "a held-back row opens by default"
+  (plan 5.1) distinguished nothing there.
+- **Decided (Jarrod, 2026-12-30): no row opens by default.** A rule that
+  opens all 21 is T.1's tint problem again, and 21 open rows is the wall
+  the wizard was rebuilt to remove. Opening only wrong or held-back rows
+  is not the alternative: that was one row in eighteen on the
+  independent run, the opposite failure. What matters is that the closed
+  row carries enough that opening is a choice. So:
+  - a row is open only after a person opens it (the toggle, or a jump
+    from the diff);
+  - the Recommendation cell says each held-back reason in the backend's
+    sentence, where it said only how many there were, and the expansion
+    no longer repeats them;
+  - unchanged in the closed row: both questions, the recommended answer
+    to each, where the quotes were read, and the Needs column's words.
+  - **Not changed, and a gap by the same test:** a disclaim flag's
+    closed row says only *CRM disclaims this*; its sentence is in the
+    expansion.
 - **Not shown:** the screen against a generate made by a live model call
   in this build; the route's own start (the bench queues without a
   session); a research generate's rows, which have no recommendation

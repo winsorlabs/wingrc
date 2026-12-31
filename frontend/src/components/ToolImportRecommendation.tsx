@@ -1,8 +1,10 @@
 // The Tool Import review's recommendation column (docs/PLAN-tool-import.md
 // 5.1, 5.3; slice T.2). It shows what the generate recommended and what the
-// code found when it checked each quote. It offers no way to take a
-// recommendation: accepting is T.3, and until then an answer is chosen by
-// hand in the row's own controls.
+// code found when it checked each quote. The cell, in the closed row, says
+// the recommended answers, why a held-back one is held back and where it
+// was read; the row's expansion holds the reasoning and the quotes. It
+// offers no way to take a recommendation: accepting is T.3, and until then
+// an answer is chosen by hand in the row's own controls.
 import { CLASSIFICATION_LABELS, COVERAGE_BASIS_LABELS } from "../lib/baseline";
 import {
   chosenNote,
@@ -98,10 +100,18 @@ export function RecommendationCell({
         <span className="recommendation-q">Systems:</span> {recommendedSystems(row)}
         {systemsNote && <div className="field-hint">{systemsNote}</div>}
       </div>
-      <div className={held ? "field-disclaim-hint" : "field-hint"}>
-        {held ? "⚠ " : "✓ "}
-        {stateText(row)}
-      </div>
+      {held ? (
+        <div className="field-disclaim-hint">
+          ⚠ {stateText(row)}
+          <ul className="recommendation-held">
+            {row.held_back.map((h) => (
+              <li key={h.code}>{h.reason}</li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <div className="field-hint">✓ {stateText(row)}</div>
+      )}
       <div className="field-hint">{sourcesLine(row)}</div>
     </div>
   );
@@ -115,15 +125,6 @@ export function RecommendationDetail({ match }: { match: RowMatch }) {
       <div className="recommendation-detail-title">
         Recommended: {recommendedResponsible(row)}; {recommendedSystems(row)}
       </div>
-      {row.held_back.length > 0 && (
-        <ul className="row-expansion-problems">
-          {row.held_back.map((h) => (
-            <li key={h.code} className="field-disclaim-hint">
-              ⚠ Held back: {h.reason}
-            </li>
-          ))}
-        </ul>
-      )}
       {row.reasoning && <p className="recommendation-reasoning">{row.reasoning}</p>}
       {row.citations.length === 0 ? (
         <div className="field-hint">The recommendation cites nothing.</div>
