@@ -19782,13 +19782,20 @@ was lost when a deploy recreated nginx under it).
   the value, on some nameserver or all, keeps the hour: that is
   propagation, or a value left from an earlier run. A lookup that fails
   another way is never read as "does not exist".
-- **The short limit is 300 s, not the two or three minutes Jarrod named
-  (`claude`'s choice, his to change; it is one number).** NXDOMAIN is
+- **The short limit is 300 s, not the two or three minutes Jarrod first
+  named; he kept 300 (2026-12-30).** NXDOMAIN is
   also what every run sees before the person has added anything. The
   clock starts when the records are printed, and the person then has to
   sign in to the provider and add two records. A run stopped while they
   are still typing costs a second run with new values. Five minutes
   wasted on a wrong zone is the price of that.
+- **An idea, not built (Jarrod, 2026-12-30): ask "press Enter once the
+  records are added", and start a short NXDOMAIN clock from there.** The
+  person's time and DNS propagation would stop sharing one budget, so
+  the absent limit could be short without stopping someone mid-typing.
+  What it would need: the prompt has to reach the person through
+  certbot's hook, which today only waits, so the wait would move or the
+  hook would read a file `renew.sh` writes on Enter. Not designed.
 - **Shown by:** `tests/test_tls_auth_hook.py` runs the real hook against
   a stand-in `nslookup` that answers as the certbot image's busybox one
   does (its NXDOMAIN line was read from that image on wl-util-1), and
