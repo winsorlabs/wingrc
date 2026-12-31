@@ -319,8 +319,17 @@ The decision turns on two answers, so they lead, phrased as questions:
   4 objectives · 2 evidence specs"), so a row that credits fewer
   objectives than its control has is still visible without expanding.
 
-**For a held-back row, the expansion opens by default.** Those are the
-rows a person reads.
+**No row's expansion opens by default (Jarrod, 2026-12-30).** This
+section first said a held-back row's does, and T.1 opened any row with
+a problem or a disclaim flag. On a real generate that was all 21 rows:
+a rule that opens every row distinguishes nothing, which is the tint
+problem of 5.8, and 21 open rows is the wall this plan set out to
+remove. Opening only wrong or held-back rows fails the other way (one
+row in eighteen on the independent run). So the closed row has to carry
+the decision: both questions, the recommended answer to each, the
+held-back reasons in their own sentences, where the quotes were read,
+and what the row needs. Opening is for the evidence behind it. The test
+is the walk's: can a person look at a row and know what is being asked.
 
 ### 5.2 The legend
 
@@ -678,8 +687,9 @@ nearly every row is invalid.
     - **The wizard's column is built (2026-12-30, branch
       `t2-wizard-column`):** shown beside each row, with reasons,
       quotes and what the check found, and nothing filled in or
-      accepted (`docs/roadmap.md`, "T.2's screen"). Open: its deploy
-      and walk, and whether every row should open by default.
+      accepted (`docs/roadmap.md`, "T.2's screen"). Open: its walk.
+      **No row opens by default** (Jarrod, 2026-12-30; section 5.1),
+      and the closed row says why a recommendation is held back.
     - **Decided 2026-12-30 (Jarrod):** an uploaded document is
       counted as the vendor's and the upload does not ask, so H5
       marks a `provider_satisfies` row on the customer's systems

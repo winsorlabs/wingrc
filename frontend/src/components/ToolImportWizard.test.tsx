@@ -561,6 +561,10 @@ describe("ToolImportWizard — editing an existing product's mapping", () => {
     const clsSelect = screen.getByRole("combobox", { name: "Who is responsible for row 0" });
     expect(clsSelect.className).toContain("field-disclaim-flag");
     expect(clsSelect.className).not.toContain("field-needs-decision");
+    // The closed row says it; the sentence is in the expansion, on a click.
+    expect(screen.getByText("CRM disclaims this")).toBeTruthy();
+    expect(screen.queryByText(/reads as a disclaim/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Open row AC.L2-3.1.1/ }));
     expect(screen.getByText(/reads as a disclaim/)).toBeTruthy();
     // No coverage_basis problem here (it's set), no row_problems at all --
     // an advisory-only flag must never block Apply.
@@ -663,7 +667,14 @@ describe("ToolImportWizard — T.1: a row a person can read", () => {
     );
     expect(screen.queryByText(/controls\[/)).toBeNull();
     expect(document.querySelectorAll("tr.needs-decision")).toHaveLength(1);
+    // No row opens itself, whatever is wrong with it (Jarrod, 2026-12-30).
+    // Each row says what it needs without being opened.
+    expect(document.querySelectorAll("tr.row-expansion")).toHaveLength(0);
+    expect(screen.getAllByText("Answer: on whose systems?")).toHaveLength(2);
+    expect(screen.getByText("Unknown control")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Open row AC.L2-9.9.9/ }));
     expect(screen.getByText("AC.L2-9.9.9 is not a control in the catalog.")).toBeTruthy();
+    expect(document.querySelectorAll("tr.row-expansion")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "2 rows need “On whose systems?” answered" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "1 row has an unknown control" }));
     expect(screen.queryByRole("textbox", { name: "Control(s) for row 0" })).toBeNull();
@@ -786,7 +797,7 @@ describe("ToolImportWizard — T.2: the recommendation column", () => {
     expect(legend.textContent).toContain("A recommendation is not an answer");
   });
 
-  it("opens a held-back row with its reasons, and an unverified quote says it counts as no source", async () => {
+  it("says why a row is held back in the closed row, opens none, and an unverified quote says it counts as no source", async () => {
     vi.mocked(api.getGenerateRecommendation).mockResolvedValue(
       makeRec([
         makeRecRow(),
@@ -807,12 +818,18 @@ describe("ToolImportWizard — T.2: the recommendation column", () => {
     ]);
 
     await screen.findByRole("columnheader", { name: "Recommendation" });
-    expect(rowText(1)).toContain("⚠ Held back: 1 reason to read this row");
-    expect(rowText(1)).toContain("No source found");
-    // Only the held-back row is open without a click.
+    // The closed row carries the reason itself, not a count of reasons.
+    expect(rowText(1)).toContain(
+      "⚠ Held back:No source found: no citation, or none whose quote was found in its source."
+    );
+    expect(rowText(1)).toContain("Who: Provider satisfies");
+    expect(rowText(0)).not.toContain("Held back");
+    // No row is open without a click, the held-back one included.
+    expect(screen.queryAllByRole("region", { name: "Recommendation" })).toHaveLength(0);
+    expect(document.querySelectorAll("tr.row-expansion")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: /Open row AC.L2-3.1.2/ }));
     const details = screen.getAllByRole("region", { name: "Recommendation" });
     expect(details.length).toBe(1);
-    expect(details[0].textContent).toContain("Held back: No source found: no citation");
     expect(details[0].textContent).toContain("Fully handled by the platform for you.");
     expect(details[0].textContent).toContain("Unverified: this quote was not found in the source it names. It counts as no source.");
     expect(details[0].textContent).toContain("That is the model's claim, and nothing checked it.");

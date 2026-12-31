@@ -123,9 +123,8 @@ export function sourcesLine(row: RecommendedRow): string {
 }
 
 export function stateText(row: RecommendedRow): string {
-  const n = row.held_back.length;
-  if (n === 0) return "Recommended";
-  return `Held back: ${n} reason${n === 1 ? "" : "s"} to read this row`;
+  // The reasons themselves follow in the cell, so this does not count them.
+  return row.held_back.length === 0 ? "Recommended" : "Held back:";
 }
 
 // The row indexes, among the rows on screen, whose recommendation is held back.
