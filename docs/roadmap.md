@@ -19675,7 +19675,7 @@ at the top of this file).
 
 | Thing | Expires / rotates | What says so | State |
 |---|---|---|---|
-| TLS certificate, `dev.wingrc.us` + `storage.dev.wingrc.us` | 90 days (Let's Encrypt), renewed by hand | `tls_expiry_check` banner for msp_admin inside 30 days; `deploy/tls/check-expiry.sh` on the host | ✅ 2026-10-17 -- alarm deployed (`c524b2d`) and shown red against the real expired certificate first; renewed the same day (expires 2027-01-15, fingerprint `09:50:5D:26…` on both names), after which the check read 89 days and the banner cleared. Both directions exercised on live, not a fixture. Next due: banner from 2026-12-16 |
+| TLS certificate, `dev.wingrc.us` + `storage.dev.wingrc.us` | 90 days (Let's Encrypt), renewed by hand | `tls_expiry_check` banner for msp_admin inside 30 days; `deploy/tls/check-expiry.sh` on the host | ✅ 2026-10-17 -- alarm deployed (`c524b2d`) and shown red against the real expired certificate first; renewed the same day (expires 2027-01-15, fingerprint `09:50:5D:26…` on both names), after which the check read 89 days and the banner cleared. Both directions exercised on live, not a fixture. Next due: banner from 2026-12-16. **Renewed again 2026-12-30** (Jarrod): both names serve `58:38:72:0F…`, read on the host, `check-expiry.sh` 89 days, expires 2027-03-30 19:57:40 UTC. Next due: banner from 2027-02-28. What that renewal cost is "The second renewal" below |
 | `wingrc.us` domain registration (DNSimple) | yearly | nothing in WinGRC; DNSimple's own renewal mail | unchecked -- confirm auto-renew is on |
 | Integrations credentials: `ai`, `liongard`, `smtp` | whatever the issuer sets (an API key's expiry is set at the provider, not here) | a failing test-connection, or a failed job -- after the fact | unchecked; record each issuer's expiry date beside the connection |
 | Fernet key (`WINGRC_CREDENTIAL_ENCRYPTION_KEYS`, label `prod-wl-util-1-2026-09-11`) | never expires; rotation is a deliberate act (key versions exist) | n/a | no expiry; rotation procedure undocumented |
@@ -19747,6 +19747,71 @@ decision, not a side effect. The same moment is when the FortiGuard
 categorisation of the name matters (this machine's FortiGuard filter
 already catches `dev.wingrc.us`); the two meet there. No FortiGuard item
 exists in this file yet; one was said to be open elsewhere.
+
+**The second renewal, 2026-12-30: the procedure was followed and still
+failed, at the one step the product cannot check.** It cost two hours
+and one failed run (Jarrod's account; an earlier attempt the same week
+was lost when a deploy recreated nginx under it).
+
+- **What went wrong:** the TXT records were added in `winsorlabs.us`,
+  another zone on the same DNSimple account, not `wingrc.us`. The
+  script's message named the right zone, and it was still got wrong. So
+  a sentence in the guide is not the fix: the step is done in someone
+  else's web UI, and nothing here sees it.
+- **What made it expensive:** the run waited its full hour on names that
+  answered NXDOMAIN from its first check. "The name does not exist at
+  all" and "the record exists but is not on every nameserver yet" were
+  one state to `auth-hook.sh`. An hour spent waiting for something that
+  was never going to appear is the same shape as a check that cannot
+  fail.
+- **Fix 1, a link instead of a zone name.** `renew.sh` prints the zone's
+  records page (`TLS_DNS_ZONE_URL`, from the environment or the
+  deployment's `.env`) above the records, and each record as the name
+  field's text and its content. It does not start without that address,
+  and refuses one that does not name `wingrc.us`, because a link to the
+  other zone would be this failure with a link on it. The address names
+  an account, so it is not in the repo. **Open: setting it in live's
+  `.env` is Jarrod's**, and until it is set `renew.sh` stops at its
+  first line, before certbot. The address's exact form at DNSimple is
+  not something `claude` can read; the check asks only that it is https
+  and has `/wingrc.us` in its path.
+- **Fix 2, the two states told apart.** A name that every nameserver
+  answers NXDOMAIN for stops the run after `TLS_ABSENT_SECONDS`, saying
+  the name exists nowhere and that the likely cause is the wrong zone or
+  the full name typed into the name field. A name that exists without
+  the value, on some nameserver or all, keeps the hour: that is
+  propagation, or a value left from an earlier run. A lookup that fails
+  another way is never read as "does not exist".
+- **The short limit is 300 s, not the two or three minutes Jarrod first
+  named; he kept 300 (2026-12-30).** NXDOMAIN is
+  also what every run sees before the person has added anything. The
+  clock starts when the records are printed, and the person then has to
+  sign in to the provider and add two records. A run stopped while they
+  are still typing costs a second run with new values. Five minutes
+  wasted on a wrong zone is the price of that.
+- **An idea, not built (Jarrod, 2026-12-30): ask "press Enter once the
+  records are added", and start a short NXDOMAIN clock from there.** The
+  person's time and DNS propagation would stop sharing one budget, so
+  the absent limit could be short without stopping someone mid-typing.
+  What it would need: the prompt has to reach the person through
+  certbot's hook, which today only waits, so the wait would move or the
+  hook would read a file `renew.sh` writes on Enter. Not designed.
+- **Shown by:** `tests/test_tls_auth_hook.py` runs the real hook against
+  a stand-in `nslookup` that answers as the certbot image's busybox one
+  does (its NXDOMAIN line was read from that image on wl-util-1), and
+  `renew.sh` as far as its first look at nginx. Six mutations, each
+  caught: no early stop; anything not served read as absent; absent on
+  one nameserver being enough; no time allowed to add the record; no
+  refusal without the address; an address that only ends in the zone's
+  name accepted. The new hook was also run once in the real image
+  against the real nameservers for `_acme-challenge.dev.wingrc.us`,
+  which no longer exists: it stopped in 32 s with a 20 s limit, with the
+  message. **Not shown: a whole renewal with these scripts.** The next
+  one is due from 2027-02-28, and is the walk.
+- **What this argues for:** revisiting scoped DNSimple tokens. With a
+  single-zone token nobody chooses a zone by hand at all. Whether this
+  plan offers them is Jarrod's to read (Account › Access tokens); the
+  paragraph above still stands until he has.
 
 **Next, in this item:** the domain and Integrations rows -- a recorded
 expiry date per credential, checked the same way the certificate is, by
